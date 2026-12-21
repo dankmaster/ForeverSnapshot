@@ -1,0 +1,25 @@
+name: Release ForeverSnapshot
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package ForeverSnapshot.zip
+        run: |
+          mkdir -p dist/ForeverSnapshot
+          cp ForeverSnapshot.toc ForeverSnapshot.lua README.md LICENSE dist/ForeverSnapshot/
+          cd dist && zip -r ../ForeverSnapshot.zip ForeverSnapshot/
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ForeverSnapshot.zip
+          generate_release_notes: true

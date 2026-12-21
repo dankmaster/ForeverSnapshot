@@ -1,0 +1,1173 @@
+-- ForeverSnapshot: Event-driven, throttled, combat-safe raw character data exporter for WoW: Forever (1.60.1).
+-- Zero OnUpdate loops. Never runs heavy scans in combat. Writes clean raw tables to ForeverSnapshotDB.
+
+local ADDON_NAME = ...
+local SCHEMA_VERSION = 1
+
+local frame = CreateFrame("Frame", "ForeverSnapshotFrame")
+local dirty = {}
+local flushTimer = nil
+local auraTimer = nil
+local bankOpen = false
+local charKey = nil
+local copyFrame = nil
+
+-- Safe pcall wrapper returning nil on error
+local function safe(fn, ...)
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local ok, a, b, c, d, e, f, g, h, i, j = pcall(fn, ...)
+    if not ok then
+        return nil
+    end
+    return a, b, c, d, e, f, g, h, i, j
+end
+
+local function inCombat()
+    return (InCombatLockdown and InCombatLockdown()) or (UnitAffectingCombat and UnitAffectingCombat("player"))
+end
+
+local function getCharKey()
+    if charKey then
+        return charKey
+    end
+    local name = UnitName("player") or "Unknown"
+    local realm = (GetNormalizedRealmName and GetNormalizedRealmName()) or (GetRealmName and GetRealmName()) or "Unknown"
+    charKey = name .. "-" .. realm
+    return charKey
+end
+
+local function ensureDB()
+    ForeverSnapshotDB = ForeverSnapshotDB or {}
+    ForeverSnapshotDB.schemaVersion = SCHEMA_VERSION
+    ForeverSnapshotDB.characters = ForeverSnapshotDB.characters or {}
+    local key = getCharKey()
+    local c = ForeverSnapshotDB.characters[key]
+    if not c then
+        c = {}
+        ForeverSnapshotDB.characters[key] = c
+    end
+    return c
+end
+
+local function parseLinkFields(link)
+    if type(link) ~= "string" then
+        return 0, 0, 0, ""
+    end
+    local payload, itemName = link:match("Hitem:([^|]+)|h%[([^%]]+)%]")
+    if not payload then
+        return 0, 0, 0, ""
+    end
+    local parts = {}
+    for p in (payload .. ":"):gmatch("([^:]*):") do
+        parts[#parts + 1] = p
+    end
+    local itemID = tonumber(parts[1]) or 0
+    local enchantID = tonumber(parts[2]) or 0
+    local suffixID = tonumber(parts[7]) or 0
+    return itemID, enchantID, suffixID, itemName or ""
+end
+
+---------------------------------------------------------------------------
+-- Section Scanners (all lightweight & pcall-guarded)
+---------------------------------------------------------------------------
+
+local function scanMeta(c)
+    local name = UnitName("player") or "Unknown"
+    local realm = (GetRealmName and GetRealmName()) or "Unknown"
+    local className, classFile = UnitClass("player")
+    local raceName, raceFile = UnitRace("player")
+    local faction = UnitFactionGroup("player")
+    local level = UnitLevel("player") or 0
+    local xp = safe(UnitXP, "player") or 0
+    local xpMax = safe(UnitXPMax, "player") or 0
+    local xpRested = safe(GetXPExhaustion) or 0
+    local zone = safe(GetRealZoneText) or safe(GetZoneText) or ""
+    local subZone = safe(GetSubZoneText) or ""
+
+    local mapID, px, py = nil, nil, nil
+    if C_Map and C_Map.GetBestMapForUnit then
+        mapID = safe(C_Map.GetBestMapForUnit, "player")
+        if mapID and C_Map.GetPlayerMapPosition then
+            local pos = safe(C_Map.GetPlayerMapPosition, mapID, "player")
+            if pos and pos.GetXY then
+                local x, y = pos:GetXY()
+                if x and y then
+                    px = math.floor(x * 1000 + 0.5) / 10
+                    py = math.floor(y * 1000 + 0.5) / 10
+                end
+            end
+        end
+    end
+
+    local formIdx = safe(GetShapeshiftForm) or 0
+    local formName = "Humanoid"
+    if formIdx > 0 and GetShapeshiftFormInfo then
+        local _, _, _, spellId = safe(GetShapeshiftFormInfo, formIdx)
+        if spellId and GetSpellInfo then
+            local sname = safe(GetSpellInfo, spellId)
+            if sname then
+                formName = sname
+            end
+        end
+    end
+
+    local now = time()
+    c.meta = {
+        schemaVersion = SCHEMA_VERSION,
+        name = name,
+        realm = realm,
+        fullKey = getCharKey(),
+        class = className or "",
+        classFile = classFile or "",
+        race = raceName or "",
+        raceFile = raceFile or "",
+        faction = faction or "",
+        level = level,
+        xp = xp,
+        xpMax = xpMax,
+        xpRested = xpRested,
+        zone = zone,
+        subZone = subZone,
+        mapID = mapID,
+        x = px,
+        y = py,
+        formIndex = formIdx,
+        formName = formName,
+        updatedAt = now,
+        updatedAtStr = date("%Y-%m-%d %H:%M:%S", now),
+    }
+end
+
+local function scanStats(c)
+    local attrs = {}
+    local attrKeys = { "str", "agi", "sta", "int", "spi" }
+    for i = 1, 5 do
+        local base, eff, pos, neg = safe(UnitStat, "player", i)
+        if eff ~= nil then
+            attrs[attrKeys[i]] = {
+                base = base or 0,
+                effective = eff or 0,
+                posBuff = pos or 0,
+                negBuff = neg or 0,
+            }
+        end
+    end
+
+    local armBase, armEff, armBonus, armPos, armNeg = safe(UnitArmor, "player")
+    local defBase, defMod = safe(UnitDefense, "player")
+    local apBase, apPos, apNeg = safe(UnitAttackPower, "player")
+    local rapBase, rapPos, rapNeg = safe(UnitRangedAttackPower, "player")
+    local mainSpd, offSpd = safe(UnitAttackSpeed, "player")
+    local minDmg, maxDmg = safe(UnitDamage, "player")
+    local mp5Base, mp5Cast = safe(GetManaRegen)
+    local curSpeed = safe(GetUnitSpeed, "player") or 0
+
+    local maxSpellDmg = 0
+    local maxSpellCrit = 0
+    local spellSchools = {}
+    for school = 2, 7 do
+        local sd = safe(GetSpellBonusDamage, school) or 0
+        local sc = safe(GetSpellCritChance, school) or 0
+        spellSchools[school] = { dmg = sd, crit = sc }
+        if sd > maxSpellDmg then maxSpellDmg = sd end
+        if sc > maxSpellCrit then maxSpellCrit = sc end
+    end
+
+    local resistances = {}
+    local resNames = { [0] = "physical", [1] = "holy", [2] = "fire", [3] = "nature", [4] = "frost", [5] = "shadow", [6] = "arcane" }
+    for r = 1, 6 do
+        local rBase, rTotal, rBonus, rMinus = safe(UnitResistance, "player", r)
+        if rTotal ~= nil then
+            resistances[resNames[r]] = {
+                base = rBase or 0,
+                total = rTotal or 0,
+                bonus = rBonus or 0,
+                minus = rMinus or 0,
+            }
+        end
+    end
+
+    local formIdx = safe(GetShapeshiftForm) or 0
+    local formName = (c.meta and c.meta.formName) or "Humanoid"
+    local pType, pToken = safe(UnitPowerType, "player")
+
+    c.stats = {
+        capturedAt = time(),
+        formIndex = formIdx,
+        formName = formName,
+        hpMax = safe(UnitHealthMax, "player") or 0,
+        powerType = pToken or tostring(pType or ""),
+        powerMax = safe(UnitPowerMax, "player") or 0,
+        attributes = attrs,
+        armor = {
+            base = armBase or 0,
+            effective = armEff or 0,
+            bonus = armBonus or 0,
+            posBuff = armPos or 0,
+            negBuff = armNeg or 0,
+        },
+        defense = {
+            base = defBase or 0,
+            modifier = defMod or 0,
+            total = (defBase or 0) + (defMod or 0),
+        },
+        dodge = safe(GetDodgeChance) or 0,
+        parry = safe(GetParryChance) or 0,
+        block = safe(GetBlockChance) or 0,
+        meleeCrit = safe(GetCritChance) or 0,
+        rangedCrit = safe(GetRangedCritChance) or 0,
+        spellCrit = maxSpellCrit,
+        hitModifier = safe(GetHitModifier) or 0,
+        spellHitModifier = safe(GetSpellHitModifier) or 0,
+        attackPower = {
+            base = apBase or 0,
+            posBuff = apPos or 0,
+            negBuff = apNeg or 0,
+            total = (apBase or 0) + (apPos or 0) + (apNeg or 0),
+        },
+        rangedAttackPower = {
+            base = rapBase or 0,
+            posBuff = rapPos or 0,
+            negBuff = rapNeg or 0,
+            total = (rapBase or 0) + (rapPos or 0) + (rapNeg or 0),
+        },
+        mainSpeed = mainSpd or 0,
+        offSpeed = offSpd or 0,
+        mainDmgMin = minDmg or 0,
+        mainDmgMax = maxDmg or 0,
+        spellBonusDmg = maxSpellDmg,
+        spellBonusHeal = safe(GetSpellBonusHealing) or 0,
+        spellSchools = spellSchools,
+        mp5Base = (mp5Base or 0) * 5,
+        mp5Casting = (mp5Cast or 0) * 5,
+        moveSpeedPct = math.floor((curSpeed / 7) * 100 + 0.5),
+        resistances = resistances,
+    }
+end
+
+local function scanGear(c)
+    local eq = {}
+    for slot = 0, 19 do
+        local link = safe(GetInventoryItemLink, "player", slot)
+        if link then
+            local itemID, enchantID, suffixID, linkName = parseLinkFields(link)
+            local name, _, quality, ilvl, reqLevel, itemType, itemSubType, _, equipLoc = safe(GetItemInfo, link)
+            local dur, durMax = safe(GetInventoryItemDurability, slot)
+            eq[slot] = {
+                slot = slot,
+                itemID = itemID,
+                enchantID = enchantID,
+                suffixID = suffixID,
+                link = link,
+                name = name or linkName,
+                quality = quality or safe(GetInventoryItemQuality, "player", slot) or 0,
+                ilvl = ilvl or 0,
+                reqLevel = reqLevel or 0,
+                itemType = itemType or "",
+                itemSubType = itemSubType or "",
+                equipLoc = equipLoc or "",
+                dur = dur,
+                durMax = durMax,
+            }
+        end
+    end
+    c.equipped = eq
+    c.equippedUpdatedAt = time()
+end
+
+local function scanBuffs(c)
+    local helpful = {}
+    local harmful = {}
+    local nowG = GetTime()
+
+    local function collect(filter, dest)
+        if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
+            for i = 1, 60 do
+                local aura = safe(C_UnitAuras.GetAuraDataByIndex, "player", i, filter)
+                if not aura then break end
+                local exp = aura.expirationTime or 0
+                local rem = (exp > 0) and math.max(0, math.floor(exp - nowG)) or 0
+                dest[#dest + 1] = {
+                    name = aura.name or "",
+                    spellId = aura.spellId or 0,
+                    stacks = aura.applications or 0,
+                    duration = math.floor(aura.duration or 0),
+                    remaining = rem,
+                    source = aura.sourceUnit or "",
+                }
+            end
+        elseif UnitAura then
+            for i = 1, 60 do
+                local name, _, count, _, duration, expTime, source, _, _, spellId = safe(UnitAura, "player", i, filter)
+                if not name then break end
+                local rem = (expTime and expTime > 0) and math.max(0, math.floor(expTime - nowG)) or 0
+                dest[#dest + 1] = {
+                    name = name,
+                    spellId = spellId or 0,
+                    stacks = count or 0,
+                    duration = math.floor(duration or 0),
+                    remaining = rem,
+                    source = source or "",
+                }
+            end
+        end
+    end
+
+    collect("HELPFUL", helpful)
+    collect("HARMFUL", harmful)
+
+    local hasMain, mainExp, mainCharges, mainId, hasOff, offExp, offCharges, offId = safe(GetWeaponEnchantInfo)
+    c.buffs = {
+        capturedAt = time(),
+        helpful = helpful,
+        harmful = harmful,
+        weaponEnchants = {
+            hasMain = hasMain and true or false,
+            mainExpSec = mainExp and math.floor(mainExp / 1000) or 0,
+            mainCharges = mainCharges or 0,
+            mainId = mainId or 0,
+            hasOff = hasOff and true or false,
+            offExpSec = offExp and math.floor(offExp / 1000) or 0,
+            offCharges = offCharges or 0,
+            offId = offId or 0,
+        },
+    }
+end
+
+local function scanContainerRange(bagIds)
+    local getSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
+    local getInfo = C_Container and C_Container.GetContainerItemInfo
+    local getLink = (C_Container and C_Container.GetContainerItemLink) or GetContainerItemLink
+    local slots = {}
+    if not getSlots then
+        return slots
+    end
+    for _, bag in ipairs(bagIds) do
+        local n = safe(getSlots, bag) or 0
+        for s = 1, n do
+            local link, count, quality, itemID = nil, 1, 0, 0
+            if getInfo then
+                local info = safe(getInfo, bag, s)
+                if info and info.hyperlink then
+                    link = info.hyperlink
+                    count = info.stackCount or 1
+                    quality = info.quality or 0
+                    itemID = info.itemID or 0
+                end
+            elseif getLink then
+                link = safe(getLink, bag, s)
+                if link and GetContainerItemInfo then
+                    local _, cnt, _, qual = safe(GetContainerItemInfo, bag, s)
+                    count = cnt or 1
+                    quality = qual or 0
+                end
+            end
+            if link then
+                local pid, eid, sid, lname = parseLinkFields(link)
+                if itemID == 0 then itemID = pid end
+                slots[#slots + 1] = {
+                    bag = bag,
+                    slot = s,
+                    itemID = itemID,
+                    enchantID = eid,
+                    suffixID = sid,
+                    count = count,
+                    quality = quality,
+                    name = lname,
+                    link = link,
+                }
+            end
+        end
+    end
+    return slots
+end
+
+local function scanBags(c)
+    c.bags = {
+        updatedAt = time(),
+        slots = scanContainerRange({ 0, 1, 2, 3, 4 }),
+        keyring = scanContainerRange({ -2 }),
+    }
+end
+
+local function scanBank(c)
+    if not bankOpen then
+        return
+    end
+    -- Classic bank container IDs: -1 (main bank) and 5..10 (bank bags)
+    local bankBags = { -1, 5, 6, 7, 8, 9, 10 }
+    local slots = scanContainerRange(bankBags)
+    local numSlots, full = safe(GetNumBankSlots)
+    c.bank = {
+        updatedAt = time(),
+        purchasedBagSlots = numSlots or 0,
+        slotsFull = full and true or false,
+        slots = slots,
+    }
+end
+
+local function scanMail(c)
+    if not GetInboxNumItems or not GetInboxHeaderInfo then
+        return
+    end
+    local n = safe(GetInboxNumItems) or 0
+    local inbox = {}
+    for i = 1, n do
+        local _, _, sender, subject, money, cod, daysLeft, itemCount, wasRead = safe(GetInboxHeaderInfo, i)
+        if sender or subject then
+            local items = {}
+            if (itemCount or 0) > 0 and GetInboxItem then
+                for a = 1, 12 do
+                    local iname, _, _, count = safe(GetInboxItem, i, a)
+                    if iname then
+                        local ilink = GetInboxItemLink and safe(GetInboxItemLink, i, a)
+                        items[#items + 1] = { name = iname, count = count or 1, link = ilink or "" }
+                    end
+                end
+            end
+            inbox[#inbox + 1] = {
+                sender = sender or "",
+                subject = subject or "",
+                money = money or 0,
+                cod = cod or 0,
+                daysLeft = daysLeft and math.floor(daysLeft * 10 + 0.5) / 10 or 0,
+                wasRead = wasRead and true or false,
+                items = items,
+            }
+        end
+    end
+    c.mail = {
+        updatedAt = time(),
+        count = #inbox,
+        inbox = inbox,
+    }
+end
+
+local function scanMoneyAndCurrencies(c)
+    c.money = safe(GetMoney) or 0
+
+    local cur = {}
+    if C_CurrencyInfo then
+        -- Always capture Merchant's Favor (3402) explicitly
+        if C_CurrencyInfo.GetCurrencyInfo then
+            local mf = safe(C_CurrencyInfo.GetCurrencyInfo, 3402)
+            if mf and mf.name then
+                cur[3402] = {
+                    id = 3402,
+                    name = mf.name,
+                    quantity = mf.quantity or 0,
+                    maxQuantity = mf.maxQuantity or 0,
+                }
+            end
+        end
+        if C_CurrencyInfo.GetCurrencyListSize and C_CurrencyInfo.GetCurrencyListInfo then
+            local n = safe(C_CurrencyInfo.GetCurrencyListSize) or 0
+            for i = 1, n do
+                local info = safe(C_CurrencyInfo.GetCurrencyListInfo, i)
+                if info and not info.isHeader then
+                    local cid = info.currencyTypesID
+                    if not cid and C_CurrencyInfo.GetCurrencyListLink and C_CurrencyInfo.GetCurrencyIDFromLink then
+                        local link = safe(C_CurrencyInfo.GetCurrencyListLink, i)
+                        if link then
+                            cid = safe(C_CurrencyInfo.GetCurrencyIDFromLink, link)
+                        end
+                    end
+                    if cid then
+                        cur[cid] = {
+                            id = cid,
+                            name = info.name or "",
+                            quantity = info.quantity or 0,
+                            maxQuantity = info.maxQuantity or 0,
+                        }
+                    end
+                end
+            end
+        end
+    end
+    c.currencies = cur
+end
+
+local function scanReputations(c)
+    if not GetNumFactions or not GetFactionInfo then
+        return
+    end
+    local reps = {}
+    local n = safe(GetNumFactions) or 0
+    for i = 1, n do
+        local name, _, standingId, barMin, barMax, barValue, _, _, isHeader, _, hasRep, _, _, factionId = safe(GetFactionInfo, i)
+        if name and (not isHeader or hasRep) then
+            reps[#reps + 1] = {
+                name = name,
+                factionId = factionId or 0,
+                standingId = standingId or 0,
+                barMin = barMin or 0,
+                barMax = barMax or 0,
+                barValue = barValue or 0,
+            }
+        end
+    end
+    c.reputations = reps
+end
+
+local function scanProfessions(c)
+    if not GetNumSkillLines or not GetSkillLineInfo then
+        return
+    end
+    local skills = {}
+    local currentHeader = ""
+    local n = safe(GetNumSkillLines) or 0
+    for i = 1, n do
+        local name, isHeader, _, rank, _, modifier, maxRank = safe(GetSkillLineInfo, i)
+        if name then
+            if isHeader then
+                currentHeader = name
+            else
+                skills[#skills + 1] = {
+                    category = currentHeader,
+                    name = name,
+                    rank = rank or 0,
+                    maxRank = maxRank or 0,
+                    modifier = modifier or 0,
+                }
+            end
+        end
+    end
+    c.skills = skills
+end
+
+local function scanTalents(c)
+    local activeGroup = (GetActiveTalentGroup and safe(GetActiveTalentGroup)) or 1
+    local numGroups = (GetNumTalentGroups and safe(GetNumTalentGroups)) or 1
+    local out = {
+        capturedAt = time(),
+        activeGroup = activeGroup,
+        numGroups = numGroups,
+        groups = {},
+        tabs = {},
+        traitNodes = {},
+    }
+
+    -- Classic / Dual Spec talent tree API (captures BOTH Dual Spec groups 1..numGroups)
+    if GetNumTalentTabs and GetTalentTabInfo then
+        local nTabs = safe(GetNumTalentTabs) or 0
+        for g = 1, math.max(1, numGroups) do
+            local gTabs = {}
+            for tab = 1, nTabs do
+                local tName, _, pts = safe(GetTalentTabInfo, tab, false, false, g)
+                if not tName then
+                    tName, _, pts = safe(GetTalentTabInfo, tab)
+                end
+                local tabEntry = {
+                    index = tab,
+                    name = tName or ("Tab" .. tab),
+                    points = tonumber(pts) or 0,
+                    talents = {},
+                }
+                if GetNumTalents and GetTalentInfo then
+                    local nTal = safe(GetNumTalents, tab) or 0
+                    local sumPts = 0
+                    for ti = 1, nTal do
+                        local name, _, tier, col, rank, maxRank = safe(GetTalentInfo, tab, ti, false, false, g)
+                        if not name then
+                            name, _, tier, col, rank, maxRank = safe(GetTalentInfo, tab, ti)
+                        end
+                        if name and (rank or 0) > 0 then
+                            sumPts = sumPts + (rank or 0)
+                            tabEntry.talents[#tabEntry.talents + 1] = {
+                                name = name,
+                                tier = tier or 0,
+                                col = col or 0,
+                                rank = rank or 0,
+                                maxRank = maxRank or 0,
+                            }
+                        end
+                    end
+                    if tabEntry.points == 0 and sumPts > 0 then
+                        tabEntry.points = sumPts
+                    end
+                end
+                gTabs[#gTabs + 1] = tabEntry
+            end
+            out.groups[g] = gTabs
+            if g == activeGroup then
+                out.tabs = gTabs
+            end
+        end
+    end
+
+    -- Forever C_Traits API (if active)
+    if C_ClassTalents and C_ClassTalents.GetActiveConfigID and C_Traits and C_Traits.GetConfigInfo then
+        local cfgId = safe(C_ClassTalents.GetActiveConfigID)
+        if cfgId then
+            local cfgInfo = safe(C_Traits.GetConfigInfo, cfgId)
+            if cfgInfo and cfgInfo.treeIDs then
+                for _, treeId in ipairs(cfgInfo.treeIDs) do
+                    local nodes = safe(C_Traits.GetTreeNodes, treeId) or {}
+                    for _, nodeId in ipairs(nodes) do
+                        local ni = safe(C_Traits.GetNodeInfo, cfgId, nodeId)
+                        if ni and (ni.currentRank or 0) > 0 then
+                            local entryId = ni.activeEntry and ni.activeEntry.entryID
+                            local spellId, spellName = 0, ""
+                            if entryId and C_Traits.GetEntryInfo then
+                                local ei = safe(C_Traits.GetEntryInfo, cfgId, entryId)
+                                if ei and ei.definitionID and C_Traits.GetDefinitionInfo then
+                                    local di = safe(C_Traits.GetDefinitionInfo, ei.definitionID)
+                                    if di and di.spellID then
+                                        spellId = di.spellID
+                                        spellName = (GetSpellInfo and safe(GetSpellInfo, spellId)) or ""
+                                    end
+                                end
+                            end
+                            out.traitNodes[#out.traitNodes + 1] = {
+                                nodeId = nodeId,
+                                entryId = entryId or 0,
+                                spellId = spellId,
+                                name = spellName,
+                                rank = ni.currentRank or 0,
+                                maxRank = ni.maxRanks or 0,
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    c.talents = out
+end
+
+local function scanCollections(c)
+    local mounts = {}
+    local companions = {}
+
+    -- Modern Mount Journal (if Forever exposes it)
+    if C_MountJournal and C_MountJournal.GetMountIDs and C_MountJournal.GetMountInfoByID then
+        local ids = safe(C_MountJournal.GetMountIDs) or {}
+        for _, mid in ipairs(ids) do
+            local name, spellId, _, _, _, _, _, _, _, _, isCollected = safe(C_MountJournal.GetMountInfoByID, mid)
+            if isCollected and name then
+                mounts[#mounts + 1] = { id = mid, spellId = spellId or 0, name = name }
+            end
+        end
+    elseif GetNumCompanions and GetCompanionInfo then
+        local nm = safe(GetNumCompanions, "MOUNT") or 0
+        for i = 1, nm do
+            local cid, cname, spellId = safe(GetCompanionInfo, "MOUNT", i)
+            if cname then
+                mounts[#mounts + 1] = { id = cid or 0, spellId = spellId or 0, name = cname }
+            end
+        end
+    end
+
+    -- Companions / Mini-pets
+    if C_PetJournal and C_PetJournal.GetNumPets and C_PetJournal.GetPetInfoByIndex then
+        local _, owned = safe(C_PetJournal.GetNumPets)
+        local n = math.min(owned or 0, 500)
+        for i = 1, n do
+            local petID, speciesID, isOwned, customName, level, _, _, speciesName = safe(C_PetJournal.GetPetInfoByIndex, i)
+            if isOwned and (speciesName or customName) then
+                companions[#companions + 1] = {
+                    speciesID = speciesID or 0,
+                    name = customName or speciesName or "",
+                    species = speciesName or "",
+                    level = level or 1,
+                }
+            end
+        end
+    elseif GetNumCompanions and GetCompanionInfo then
+        local nc = safe(GetNumCompanions, "CRITTER") or 0
+        for i = 1, nc do
+            local cid, cname, spellId = safe(GetCompanionInfo, "CRITTER", i)
+            if cname then
+                companions[#companions + 1] = { id = cid or 0, spellId = spellId or 0, name = cname }
+            end
+        end
+    end
+
+    -- Active Hunter/Warlock combat pet
+    local activePet = nil
+    if UnitExists and safe(UnitExists, "pet") then
+        local hap = GetPetHappiness and safe(GetPetHappiness)
+        activePet = {
+            name = safe(UnitName, "pet") or "",
+            level = safe(UnitLevel, "pet") or 0,
+            family = safe(UnitCreatureFamily, "pet") or "",
+            hpMax = safe(UnitHealthMax, "pet") or 0,
+            happiness = hap or 0,
+        }
+    end
+
+    c.collections = {
+        capturedAt = time(),
+        mounts = mounts,
+        companions = companions,
+        activePet = activePet,
+    }
+end
+
+local function hasSpell(spellId)
+    if IsPlayerSpell and safe(IsPlayerSpell, spellId) then return true end
+    if IsSpellKnown and safe(IsSpellKnown, spellId) then return true end
+    return false
+end
+
+local function scanForeverSpecifics(c)
+    local legacyTalents = {
+        reagentEconomy = hasSpell(1225503),
+        permanence = hasSpell(1225502),
+        gourmand = hasSpell(1225499),
+    }
+
+    local lockouts = {}
+    if GetNumSavedInstances and GetSavedInstanceInfo then
+        local n = safe(GetNumSavedInstances) or 0
+        for i = 1, n do
+            local name, id, reset, diff, locked, extended, _, isRaid, maxPlayers, diffName, numEnc, encProg = safe(GetSavedInstanceInfo, i)
+            if name and (locked or extended) then
+                lockouts[#lockouts + 1] = {
+                    name = name,
+                    id = id or 0,
+                    resetSec = reset or 0,
+                    difficulty = diffName or tostring(diff or ""),
+                    isRaid = isRaid and true or false,
+                    maxPlayers = maxPlayers or 0,
+                    progress = string.format("%d/%d", encProg or 0, numEnc or 0),
+                }
+            end
+        end
+    end
+
+    local dualSpecUnlocked = ((GetNumTalentGroups and safe(GetNumTalentGroups)) or 1) > 1
+    local legacyPts = (GetTotalAchievementPoints and safe(GetTotalAchievementPoints)) or 0
+    local favor = 0
+    if C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo then
+        local mf = safe(C_CurrencyInfo.GetCurrencyInfo, 3402)
+        if mf and mf.quantity then favor = mf.quantity end
+    end
+
+    c.forever = {
+        capturedAt = time(),
+        dualSpecUnlocked = dualSpecUnlocked,
+        legacyPoints = legacyPts,
+        legacyTalents = legacyTalents,
+        merchantsFavor = favor,
+        lockouts = lockouts,
+    }
+end
+
+local function scanQuests(c)
+    if not GetNumQuestLogEntries or not GetQuestLogTitle then
+        return
+    end
+    local quests = {}
+    local curHeader = ""
+    local n = safe(GetNumQuestLogEntries) or 0
+    for i = 1, n do
+        local title, level, questTag, isHeader, _, isComplete, _, questId = safe(GetQuestLogTitle, i)
+        if title then
+            if isHeader then
+                curHeader = title
+            else
+                local objs = {}
+                if GetNumQuestLeaderBoards and GetQuestLogLeaderBoard then
+                    local no = safe(GetNumQuestLeaderBoards, i) or 0
+                    for oi = 1, no do
+                        local text, otype, done = safe(GetQuestLogLeaderBoard, oi, i)
+                        if text then
+                            objs[#objs + 1] = {
+                                text = text,
+                                type = otype or "",
+                                finished = done and true or false,
+                            }
+                        end
+                    end
+                end
+                quests[#quests + 1] = {
+                    title = title,
+                    level = level or 0,
+                    tag = questTag or "",
+                    header = curHeader,
+                    questId = questId or 0,
+                    isComplete = isComplete or 0,
+                    objectives = objs,
+                }
+            end
+        end
+    end
+    c.quests = quests
+end
+
+---------------------------------------------------------------------------
+-- Throttled / Combat-Safe Scheduler
+---------------------------------------------------------------------------
+
+local SCANNERS = {
+    meta = scanMeta,
+    stats = scanStats,
+    gear = scanGear,
+    buffs = scanBuffs,
+    bags = scanBags,
+    bank = scanBank,
+    mail = scanMail,
+    money = scanMoneyAndCurrencies,
+    reputations = scanReputations,
+    skills = scanProfessions,
+    talents = scanTalents,
+    quests = scanQuests,
+    collections = scanCollections,
+    forever = scanForeverSpecifics,
+}
+
+local function flushDirty(forceAll)
+    if not forceAll and inCombat() then
+        return
+    end
+    local startMs = debugprofilestop and debugprofilestop() or 0
+    local c = ensureDB()
+    local ran = {}
+
+    if forceAll then
+        for k, fn in pairs(SCANNERS) do
+            safe(fn, c)
+            ran[#ran + 1] = k
+        end
+        dirty = {}
+    else
+        local any = false
+        for k in pairs(dirty) do
+            any = true
+            break
+        end
+        if not any then
+            return
+        end
+        -- Always refresh meta timestamp when any section updates
+        dirty.meta = true
+        for k in pairs(dirty) do
+            local fn = SCANNERS[k]
+            if fn then
+                safe(fn, c)
+                ran[#ran + 1] = k
+            end
+        end
+        dirty = {}
+    end
+
+    local elapsedMs = debugprofilestop and (debugprofilestop() - startMs) or 0
+    c.snapMeta = c.snapMeta or { flushes = 0 }
+    c.snapMeta.flushes = (c.snapMeta.flushes or 0) + 1
+    c.snapMeta.lastFlushMs = math.floor(elapsedMs * 100 + 0.5) / 100
+    c.snapMeta.lastSections = ran
+end
+
+local function scheduleFlush(delay)
+    if flushTimer then
+        return
+    end
+    if C_Timer and C_Timer.After then
+        flushTimer = true
+        C_Timer.After(delay or 2.0, function()
+            flushTimer = nil
+            flushDirty(false)
+        end)
+    else
+        flushDirty(false)
+    end
+end
+
+local function markDirty(...)
+    for i = 1, select("#", ...) do
+        dirty[select(i, ...)] = true
+    end
+    if not inCombat() then
+        scheduleFlush(2.0)
+    end
+end
+
+local function markAuraDirty()
+    dirty.buffs = true
+    dirty.stats = true
+    if inCombat() or auraTimer then
+        return
+    end
+    if C_Timer and C_Timer.After then
+        auraTimer = true
+        C_Timer.After(5.0, function()
+            auraTimer = nil
+            if not inCombat() then
+                flushDirty(false)
+            end
+        end)
+    end
+end
+
+---------------------------------------------------------------------------
+-- Compact Raw JSON Serializer (only runs on /snap copy — never in background)
+---------------------------------------------------------------------------
+
+local function jsonEscape(s)
+    return s:gsub("\\", "\\\\"):gsub('"', '\\"'):gsub("\n", "\\n"):gsub("\r", "\\r"):gsub("\t", "\\t")
+end
+
+local function toJson(v, depth)
+    depth = depth or 0
+    if depth > 8 then return "null" end
+    local t = type(v)
+    if t == "nil" then
+        return "null"
+    elseif t == "boolean" then
+        return v and "true" or "false"
+    elseif t == "number" then
+        if v ~= v or v == math.huge or v == -math.huge then return "0" end
+        return tostring(v)
+    elseif t == "string" then
+        return '"' .. jsonEscape(v) .. '"'
+    elseif t == "table" then
+        -- Detect array vs object
+        local maxIdx, count = 0, 0
+        local isArray = true
+        for k in pairs(v) do
+            count = count + 1
+            if type(k) ~= "number" or k < 1 or math.floor(k) ~= k then
+                isArray = false
+            elseif k > maxIdx then
+                maxIdx = k
+            end
+        end
+        if count == 0 then return "{}" end
+        if isArray and maxIdx == count then
+            local parts = {}
+            for i = 1, count do
+                parts[i] = toJson(v[i], depth + 1)
+            end
+            return "[" .. table.concat(parts, ",") .. "]"
+        else
+            local parts = {}
+            for k, val in pairs(v) do
+                parts[#parts + 1] = '"' .. jsonEscape(tostring(k)) .. '":' .. toJson(val, depth + 1)
+            end
+            return "{" .. table.concat(parts, ",") .. "}"
+        end
+    end
+    return "null"
+end
+
+local function showCopyWindow(text, label)
+    if not copyFrame then
+        copyFrame = CreateFrame("Frame", "ForeverSnapshotCopyFrame", UIParent, "BackdropTemplate")
+        copyFrame:SetSize(640, 420)
+        copyFrame:SetPoint("CENTER")
+        copyFrame:SetFrameStrata("DIALOG")
+        copyFrame:SetMovable(true)
+        copyFrame:EnableMouse(true)
+        copyFrame:RegisterForDrag("LeftButton")
+        copyFrame:SetScript("OnDragStart", copyFrame.StartMoving)
+        copyFrame:SetScript("OnDragStop", copyFrame.StopMovingOrSizing)
+        if copyFrame.SetBackdrop then
+            copyFrame:SetBackdrop({
+                bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+                edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+                tile = true, tileSize = 32, edgeSize = 16,
+                insets = { left = 4, right = 4, top = 4, bottom = 4 },
+            })
+        end
+
+        local title = copyFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+        title:SetPoint("TOP", 0, -12)
+        copyFrame.title = title
+
+        local closeBtn = CreateFrame("Button", nil, copyFrame, "UIPanelCloseButton")
+        closeBtn:SetPoint("TOPRIGHT", -4, -4)
+
+        local scroll = CreateFrame("ScrollFrame", nil, copyFrame, "UIPanelScrollFrameTemplate")
+        scroll:SetPoint("TOPLEFT", 14, -38)
+        scroll:SetPoint("BOTTOMRIGHT", -32, 14)
+
+        local editBox = CreateFrame("EditBox", nil, scroll)
+        editBox:SetMultiLine(true)
+        editBox:SetFontObject(ChatFontNormal)
+        editBox:SetWidth(580)
+        editBox:SetAutoFocus(true)
+        pcall(editBox.SetMaxLetters, editBox, 0)
+        pcall(editBox.SetMaxBytes, editBox, 0)
+        editBox:SetScript("OnEscapePressed", function() copyFrame:Hide() end)
+        scroll:SetScrollChild(editBox)
+        copyFrame.editBox = editBox
+    end
+
+    local kb = string.format("%.1f KB", #text / 1024)
+    copyFrame.title:SetText(string.format("ForeverSnapshot [%s, %s] — Ctrl+C to copy, Esc to close", label or "core", kb))
+    copyFrame.editBox:SetText(text)
+    copyFrame:Show()
+    copyFrame.editBox:SetFocus()
+    copyFrame.editBox:HighlightText()
+end
+
+---------------------------------------------------------------------------
+-- Events
+---------------------------------------------------------------------------
+
+local EVENTS = {
+    "PLAYER_ENTERING_WORLD",
+    "PLAYER_REGEN_ENABLED",
+    "PLAYER_EQUIPMENT_CHANGED",
+    "UNIT_INVENTORY_CHANGED",
+    "BAG_UPDATE_DELAYED",
+    "BANKFRAME_OPENED",
+    "BANKFRAME_CLOSED",
+    "PLAYERBANKSLOTS_CHANGED",
+    "MAIL_SHOW",
+    "MAIL_INBOX_UPDATE",
+    "PLAYER_MONEY",
+    "CURRENCY_DISPLAY_UPDATE",
+    "UPDATE_FACTION",
+    "SKILL_LINES_CHANGED",
+    "QUEST_LOG_UPDATE",
+    "PLAYER_LEVEL_UP",
+    "UPDATE_SHAPESHIFT_FORM",
+    "CHARACTER_POINTS_CHANGED",
+    "PLAYER_TALENT_UPDATE",
+    "ACTIVE_TALENT_GROUP_CHANGED",
+    "TRAIT_CONFIG_UPDATED",
+    "COMPANION_LEARNED",
+    "UNIT_PET",
+    "UPDATE_INSTANCE_INFO",
+    "UNIT_AURA",
+    "PLAYER_LOGOUT",
+}
+
+for _, ev in ipairs(EVENTS) do
+    pcall(frame.RegisterEvent, frame, ev)
+end
+
+frame:SetScript("OnEvent", function(_, event, arg1)
+    if event == "PLAYER_ENTERING_WORLD" then
+        -- Initial lightweight capture 2s after load so login stays instant
+        if C_Timer and C_Timer.After then
+            C_Timer.After(2.0, function()
+                if not inCombat() then
+                    flushDirty(true)
+                else
+                    markDirty("meta", "stats", "gear", "buffs", "bags", "money", "reputations", "skills", "talents", "quests")
+                end
+            end)
+        else
+            flushDirty(true)
+        end
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        scheduleFlush(1.0)
+    elseif event == "PLAYER_EQUIPMENT_CHANGED" then
+        markDirty("gear", "stats")
+    elseif event == "UNIT_INVENTORY_CHANGED" then
+        if arg1 == "player" then
+            markDirty("gear", "stats")
+        end
+    elseif event == "BAG_UPDATE_DELAYED" then
+        markDirty("bags")
+    elseif event == "BANKFRAME_OPENED" then
+        bankOpen = true
+        markDirty("bank")
+    elseif event == "BANKFRAME_CLOSED" then
+        bankOpen = false
+    elseif event == "PLAYERBANKSLOTS_CHANGED" then
+        if bankOpen then
+            markDirty("bank")
+        end
+    elseif event == "MAIL_SHOW" or event == "MAIL_INBOX_UPDATE" then
+        markDirty("mail")
+    elseif event == "PLAYER_MONEY" or event == "CURRENCY_DISPLAY_UPDATE" then
+        markDirty("money", "forever")
+    elseif event == "UPDATE_FACTION" then
+        markDirty("reputations")
+    elseif event == "SKILL_LINES_CHANGED" then
+        markDirty("skills")
+    elseif event == "QUEST_LOG_UPDATE" then
+        markDirty("quests")
+    elseif event == "PLAYER_LEVEL_UP" or event == "UPDATE_SHAPESHIFT_FORM" then
+        markDirty("meta", "stats")
+    elseif event == "CHARACTER_POINTS_CHANGED" or event == "PLAYER_TALENT_UPDATE" or event == "ACTIVE_TALENT_GROUP_CHANGED" or event == "TRAIT_CONFIG_UPDATED" then
+        markDirty("talents", "stats", "forever")
+    elseif event == "COMPANION_LEARNED" or (event == "UNIT_PET" and arg1 == "player") then
+        markDirty("collections")
+    elseif event == "UPDATE_INSTANCE_INFO" then
+        markDirty("forever")
+    elseif event == "UNIT_AURA" then
+        if arg1 == "player" then
+            markAuraDirty()
+        end
+    elseif event == "PLAYER_LOGOUT" then
+        -- Final quick refresh of volatile state right before WoW writes SavedVariables
+        dirty.meta = true
+        dirty.stats = true
+        dirty.buffs = true
+        dirty.gear = true
+        dirty.money = true
+        flushDirty(false)
+    end
+end)
+
+---------------------------------------------------------------------------
+-- Slash Commands: /snap, /snap reload, /snap copy [section], /snap status
+---------------------------------------------------------------------------
+
+SLASH_FOREVERSNAPSHOT1 = "/snap"
+SLASH_FOREVERSNAPSHOT2 = "/fsnap"
+SlashCmdList["FOREVERSNAPSHOT"] = function(msg)
+    local raw = (msg or ""):lower():match("^%s*(.-)%s*$")
+    local cmd, arg = raw:match("^(%S+)%s*(.*)$")
+    cmd = cmd or ""
+    arg = arg or ""
+
+    if cmd == "copy" then
+        flushDirty(true)
+        local c = ensureDB()
+        local alias = {
+            gear = "equipped",
+            reps = "reputations",
+            profs = "skills",
+            mounts = "collections",
+            pets = "collections",
+            legacy = "forever",
+            lockouts = "forever",
+        }
+        local sec = alias[arg] or arg
+        if sec == "all" then
+            showCopyWindow(toJson(c), "all")
+        elseif sec ~= "" and c[sec] ~= nil then
+            showCopyWindow(toJson({ meta = c.meta, [sec] = c[sec] }), sec)
+        else
+            -- Default compact raw core (keeps clipboard & chat context clean)
+            local core = {
+                meta = c.meta,
+                money = c.money,
+                stats = c.stats,
+                equipped = c.equipped,
+                buffs = c.buffs,
+                currencies = c.currencies,
+                skills = c.skills,
+                talents = c.talents,
+                forever = c.forever,
+            }
+            showCopyWindow(toJson(core), "core")
+        end
+    elseif cmd == "reload" or cmd == "rl" then
+        flushDirty(true)
+        if ReloadUI then
+            ReloadUI()
+        end
+    elseif cmd == "status" then
+        local c = ensureDB()
+        local ts = (c.meta and c.meta.updatedAtStr) or "never"
+        local ms = (c.snapMeta and c.snapMeta.lastFlushMs) or 0
+        local fl = (c.snapMeta and c.snapMeta.flushes) or 0
+        print(string.format("|cff00ff99[ForeverSnapshot]|r Key=%s | Last=%s | Flushes=%d | LastFlush=%.2f ms", getCharKey(), ts, fl, ms))
+    else
+        -- Default: /snap -> lightweight RAM refresh (auto-writes to disk on /reload or logout)
+        flushDirty(true)
+        local c = ensureDB()
+        local ms = (c.snapMeta and c.snapMeta.lastFlushMs) or 0
+        print(string.format("|cff00ff99[ForeverSnapshot]|r Snapshot refreshed in %.2f ms. Use '/snap reload' to flush to disk now, or '/snap copy [section]' for raw JSON.", ms))
+    end
+end
