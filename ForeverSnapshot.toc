@@ -2,7 +2,7 @@
 ## Title: ForeverSnapshot
 ## Notes: Zero-lag, event-driven raw character data snapshotter for WoW: Forever.
 ## Author: dankmaster
-## Version: 1.0.1
+## Version: 1.0.2
 ## X-Website: https://github.com/dankmaster/ForeverSnapshot
 ## SavedVariables: ForeverSnapshotDB
 

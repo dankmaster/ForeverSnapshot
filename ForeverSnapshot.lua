@@ -514,22 +514,37 @@ local function scanMoneyAndCurrencies(c)
 end
 
 local function scanReputations(c)
-    if not GetNumFactions or not GetFactionInfo then
-        return
-    end
     local reps = {}
-    local n = safe(GetNumFactions) or 0
-    for i = 1, n do
-        local name, _, standingId, barMin, barMax, barValue, _, _, isHeader, _, hasRep, _, _, factionId = safe(GetFactionInfo, i)
-        if name and (not isHeader or hasRep) then
-            reps[#reps + 1] = {
-                name = name,
-                factionId = factionId or 0,
-                standingId = standingId or 0,
-                barMin = barMin or 0,
-                barMax = barMax or 0,
-                barValue = barValue or 0,
-            }
+    -- Modern C_Reputation API (WoW: Forever 1.60.1)
+    if C_Reputation and C_Reputation.GetNumFactions and C_Reputation.GetFactionDataByIndex then
+        local n = safe(C_Reputation.GetNumFactions) or 0
+        for i = 1, n do
+            local d = safe(C_Reputation.GetFactionDataByIndex, i)
+            if d and d.name and (not d.isHeader or d.isHeaderWithRep) then
+                reps[#reps + 1] = {
+                    name = d.name,
+                    factionId = d.factionID or 0,
+                    standingId = d.reaction or 0,
+                    barMin = d.currentReactionThreshold or 0,
+                    barMax = d.nextReactionThreshold or 0,
+                    barValue = d.currentStanding or 0,
+                }
+            end
+        end
+    elseif GetNumFactions and GetFactionInfo then
+        local n = safe(GetNumFactions) or 0
+        for i = 1, n do
+            local name, _, standingId, barMin, barMax, barValue, _, _, isHeader, _, hasRep, _, _, factionId = safe(GetFactionInfo, i)
+            if name and (not isHeader or hasRep) then
+                reps[#reps + 1] = {
+                    name = name,
+                    factionId = factionId or 0,
+                    standingId = standingId or 0,
+                    barMin = barMin or 0,
+                    barMax = barMax or 0,
+                    barValue = barValue or 0,
+                }
+            end
         end
     end
     c.reputations = reps
@@ -808,41 +823,86 @@ local function scanForeverSpecifics(c)
 end
 
 local function scanQuests(c)
-    if not GetNumQuestLogEntries or not GetQuestLogTitle then
-        return
-    end
     local quests = {}
     local curHeader = ""
-    local n = safe(GetNumQuestLogEntries) or 0
-    for i = 1, n do
-        local title, level, questTag, isHeader, _, isComplete, _, questId = safe(GetQuestLogTitle, i)
-        if title then
-            if isHeader then
-                curHeader = title
-            else
-                local objs = {}
-                if GetNumQuestLeaderBoards and GetQuestLogLeaderBoard then
-                    local no = safe(GetNumQuestLeaderBoards, i) or 0
-                    for oi = 1, no do
-                        local text, otype, done = safe(GetQuestLogLeaderBoard, oi, i)
-                        if text then
-                            objs[#objs + 1] = {
-                                text = text,
-                                type = otype or "",
-                                finished = done and true or false,
-                            }
+    -- Modern C_QuestLog API (WoW: Forever 1.60.1)
+    if C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo then
+        local n = safe(C_QuestLog.GetNumQuestLogEntries) or 0
+        for i = 1, n do
+            local info = safe(C_QuestLog.GetInfo, i)
+            if info and info.title then
+                if info.isHeader then
+                    curHeader = info.title
+                elseif not info.isHidden then
+                    local qid = info.questID or 0
+                    local objs = {}
+                    if qid > 0 and C_QuestLog.GetQuestObjectives then
+                        local rawObjs = safe(C_QuestLog.GetQuestObjectives, qid) or {}
+                        for _, o in ipairs(rawObjs) do
+                            if o and o.text then
+                                objs[#objs + 1] = {
+                                    text = o.text,
+                                    type = o.type or "",
+                                    finished = o.finished and true or false,
+                                }
+                            end
                         end
                     end
+                    local isComp = 0
+                    if qid > 0 and C_QuestLog.IsComplete and safe(C_QuestLog.IsComplete, qid) then
+                        isComp = 1
+                    elseif qid > 0 and C_QuestLog.IsFailed and safe(C_QuestLog.IsFailed, qid) then
+                        isComp = -1
+                    end
+                    local tag = ""
+                    if qid > 0 and C_QuestLog.GetQuestTagInfo then
+                        local ti = safe(C_QuestLog.GetQuestTagInfo, qid)
+                        if ti and ti.tagName then tag = ti.tagName end
+                    end
+                    quests[#quests + 1] = {
+                        title = info.title,
+                        level = info.level or 0,
+                        tag = tag,
+                        header = curHeader,
+                        questId = qid,
+                        isComplete = isComp,
+                        objectives = objs,
+                    }
                 end
-                quests[#quests + 1] = {
-                    title = title,
-                    level = level or 0,
-                    tag = questTag or "",
-                    header = curHeader,
-                    questId = questId or 0,
-                    isComplete = isComplete or 0,
-                    objectives = objs,
-                }
+            end
+        end
+    elseif GetNumQuestLogEntries and GetQuestLogTitle then
+        local n = safe(GetNumQuestLogEntries) or 0
+        for i = 1, n do
+            local title, level, questTag, isHeader, _, isComplete, _, questId = safe(GetQuestLogTitle, i)
+            if title then
+                if isHeader then
+                    curHeader = title
+                else
+                    local objs = {}
+                    if GetNumQuestLeaderBoards and GetQuestLogLeaderBoard then
+                        local no = safe(GetNumQuestLeaderBoards, i) or 0
+                        for oi = 1, no do
+                            local text, otype, done = safe(GetQuestLogLeaderBoard, oi, i)
+                            if text then
+                                objs[#objs + 1] = {
+                                    text = text,
+                                    type = otype or "",
+                                    finished = done and true or false,
+                                }
+                            end
+                        end
+                    end
+                    quests[#quests + 1] = {
+                        title = title,
+                        level = level or 0,
+                        tag = questTag or "",
+                        header = curHeader,
+                        questId = questId or 0,
+                        isComplete = isComplete or 0,
+                        objectives = objs,
+                    }
+                end
             end
         end
     end
