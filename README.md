@@ -5,6 +5,7 @@
 - **Zero lag:** No `OnUpdate` loops; never runs scans in combat (`InCombatLockdown()` / `UnitAffectingCombat("player")`); debounced (2s general / 5s auras); bank & mail only scan when opened.
 - **100% ToS-safe:** Uses only official, read-only WoW Lua APIs and writes to its own `SavedVariables` (`ForeverSnapshotDB`). No automation, no protected calls, no chat output to other players, no memory reading.
 - **Multi-character & account-agnostic:** Automatically stores every character separately under `ForeverSnapshotDB.characters["<Name>-<Realm>"]`.
+- **LLM / AI Ready:** See **[LLM.md](LLM.md)** for a compact AI-facing specification you can drop into ChatGPT, Claude, Gemini, or any coding agent so it understands the JSON schema and WoW: Forever rules immediately.
 
 ---
 

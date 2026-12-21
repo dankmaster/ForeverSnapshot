@@ -28,12 +28,34 @@ local function inCombat()
     return (InCombatLockdown and InCombatLockdown()) or (UnitAffectingCombat and UnitAffectingCombat("player"))
 end
 
+local function getSpellName(spellId)
+    if not spellId or spellId == 0 then return "" end
+    if C_Spell and C_Spell.GetSpellName then
+        local n = safe(C_Spell.GetSpellName, spellId)
+        if n and n ~= "" then return n end
+    end
+    if GetSpellInfo then
+        local n = safe(GetSpellInfo, spellId)
+        if n and n ~= "" then return n end
+    end
+    return ""
+end
+
+local function getRealmSafe()
+    local r = (GetNormalizedRealmName and safe(GetNormalizedRealmName)) or ""
+    if r == "" and GetRealmName then r = safe(GetRealmName) or "" end
+    if r == "" and GetCVar then r = safe(GetCVar, "realmName") or "" end
+    return r
+end
+
 local function getCharKey()
-    if charKey then
+    if charKey and not charKey:match("%-$") then
         return charKey
     end
-    local name = UnitName("player") or "Unknown"
-    local realm = (GetNormalizedRealmName and GetNormalizedRealmName()) or (GetRealmName and GetRealmName()) or "Unknown"
+    local name, realm = safe(UnitFullName, "player")
+    name = name or UnitName("player") or "Unknown"
+    realm = (realm and realm ~= "" and realm) or getRealmSafe()
+    if realm == "" then realm = "Forever" end
     charKey = name .. "-" .. realm
     return charKey
 end
@@ -75,7 +97,7 @@ end
 
 local function scanMeta(c)
     local name = UnitName("player") or "Unknown"
-    local realm = (GetRealmName and GetRealmName()) or "Unknown"
+    local realm = getRealmSafe()
     local className, classFile = UnitClass("player")
     local raceName, raceFile = UnitRace("player")
     local faction = UnitFactionGroup("player")
@@ -105,11 +127,9 @@ local function scanMeta(c)
     local formName = "Humanoid"
     if formIdx > 0 and GetShapeshiftFormInfo then
         local _, _, _, spellId = safe(GetShapeshiftFormInfo, formIdx)
-        if spellId and GetSpellInfo then
-            local sname = safe(GetSpellInfo, spellId)
-            if sname then
-                formName = sname
-            end
+        local sname = getSpellName(spellId)
+        if sname ~= "" then
+            formName = sname
         end
     end
 
@@ -157,6 +177,10 @@ local function scanStats(c)
 
     local armBase, armEff, armBonus, armPos, armNeg = safe(UnitArmor, "player")
     local defBase, defMod = safe(UnitDefense, "player")
+    if (defBase or 0) == 0 and GetCombatRating and CR_DEFENSE_SKILL then
+        defBase = (UnitLevel("player") or 0) * 5
+        defMod = math.floor(safe(GetCombatRatingBonus, CR_DEFENSE_SKILL) or 0)
+    end
     local apBase, apPos, apNeg = safe(UnitAttackPower, "player")
     local rapBase, rapPos, rapNeg = safe(UnitRangedAttackPower, "player")
     local mainSpd, offSpd = safe(UnitAttackSpeed, "player")
@@ -512,25 +536,51 @@ local function scanReputations(c)
 end
 
 local function scanProfessions(c)
-    if not GetNumSkillLines or not GetSkillLineInfo then
-        return
-    end
     local skills = {}
-    local currentHeader = ""
-    local n = safe(GetNumSkillLines) or 0
-    for i = 1, n do
-        local name, isHeader, _, rank, _, modifier, maxRank = safe(GetSkillLineInfo, i)
-        if name then
-            if isHeader then
-                currentHeader = name
-            else
-                skills[#skills + 1] = {
-                    category = currentHeader,
-                    name = name,
-                    rank = rank or 0,
-                    maxRank = maxRank or 0,
-                    modifier = modifier or 0,
-                }
+    -- Modern GetProfessions API (used on Forever 1.60.1)
+    if GetProfessions and GetProfessionInfo then
+        local p1, p2, arch, fish, cook, firstAid = safe(GetProfessions)
+        local slots = {
+            { idx = p1, cat = "Professions" },
+            { idx = p2, cat = "Professions" },
+            { idx = arch, cat = "Secondary Skills" },
+            { idx = fish, cat = "Secondary Skills" },
+            { idx = cook, cat = "Secondary Skills" },
+            { idx = firstAid, cat = "Secondary Skills" },
+        }
+        for _, entry in ipairs(slots) do
+            if entry.idx then
+                local name, _, rank, maxRank, _, _, _, mod = safe(GetProfessionInfo, entry.idx)
+                if name then
+                    skills[#skills + 1] = {
+                        category = entry.cat,
+                        name = name,
+                        rank = rank or 0,
+                        maxRank = maxRank or 0,
+                        modifier = mod or 0,
+                    }
+                end
+            end
+        end
+    end
+    -- Classic GetSkillLineInfo fallback
+    if #skills == 0 and GetNumSkillLines and GetSkillLineInfo then
+        local currentHeader = ""
+        local n = safe(GetNumSkillLines) or 0
+        for i = 1, n do
+            local name, isHeader, _, rank, _, modifier, maxRank = safe(GetSkillLineInfo, i)
+            if name then
+                if isHeader then
+                    currentHeader = name
+                else
+                    skills[#skills + 1] = {
+                        category = currentHeader,
+                        name = name,
+                        rank = rank or 0,
+                        maxRank = maxRank or 0,
+                        modifier = modifier or 0,
+                    }
+                end
             end
         end
     end
@@ -616,7 +666,7 @@ local function scanTalents(c)
                                     local di = safe(C_Traits.GetDefinitionInfo, ei.definitionID)
                                     if di and di.spellID then
                                         spellId = di.spellID
-                                        spellName = (GetSpellInfo and safe(GetSpellInfo, spellId)) or ""
+                                        spellName = getSpellName(spellId)
                                     end
                                 end
                             end
