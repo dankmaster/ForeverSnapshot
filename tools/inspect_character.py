@@ -1079,13 +1079,20 @@ def render_character(root: Path, account_dir: Path, char_key: str, snap: Dict[st
         fv = snap["forever"]
         lt = fv.get("legacyTalents") or {}
         active_lt = [k for k, v in lt.items() if v]
+        lnodes = fv.get("legacyNodes") or []
         print("\n--- WoW: Forever Specifics ---")
         print(
             f"  Dual Spec: {'Unlocked' if fv.get('dualSpecUnlocked') else 'Locked'} "
             f"| Merchant's Favor: {fv.get('merchantsFavor', 0)} "
-            f"| Legacy Points: {fv.get('legacyPoints', 0)}"
+            f"| Legacy Points: {fv.get('legacySpent', 0)} spent / {fv.get('legacyAvailable', 0)} avail (total {fv.get('legacyPoints', 0)})"
         )
-        print("  Known Key Legacy Talents: " + (", ".join(active_lt) if active_lt else "none detected"))
+        if lnodes:
+            print(
+                "  Legacy Talents: "
+                + ", ".join(f"{n.get('name') or n.get('nodeId')} ({n.get('rank')}/{n.get('maxRank')})" for n in lnodes)
+            )
+        else:
+            print("  Known Key Legacy Talents: " + (", ".join(active_lt) if active_lt else "none detected"))
         locks = fv.get("lockouts") or []
         if locks:
             print("  Saved Instances/Lockouts:")

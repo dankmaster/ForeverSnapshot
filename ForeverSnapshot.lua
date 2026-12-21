@@ -785,6 +785,107 @@ local function scanForeverSpecifics(c)
         gourmand = hasSpell(1225499),
     }
 
+    -- Read ALL Legacy talent trees & currency/points via C_Traits + Constants.LegacyConsts
+    local legacyNodes = {}
+    local legacySpent = 0
+    local legacyAvailable = 0
+    local legacyTotal = 0
+    if C_Traits and C_Traits.GetConfigIDByTreeID and C_Traits.GetTreeNodes and C_Traits.GetNodeInfo then
+        local treeIds = {}
+        local seenTrees = {}
+        local consts = rawget(_G, "Constants")
+        local lConsts = type(consts) == "table" and consts.LegacyConsts
+        if type(lConsts) == "table" then
+            for k, v in pairs(lConsts) do
+                if type(k) == "string" and k:find("TREE") and type(v) == "number" and not seenTrees[v] then
+                    seenTrees[v] = true
+                    treeIds[#treeIds + 1] = { key = k, id = v }
+                end
+            end
+        end
+        -- Fallback to known Professions tree 1187 if Constants.LegacyConsts wasn't populated
+        if #treeIds == 0 then
+            treeIds[#treeIds + 1] = { key = "LEGACY_TREE_PROFESSIONS_ID", id = 1187 }
+        end
+
+        local seenConfigs = {}
+        local seenNodes = {}
+        for _, tEntry in ipairs(treeIds) do
+            local cfgId = safe(C_Traits.GetConfigIDByTreeID, tEntry.id)
+            if cfgId then
+                -- Also discover any sibling trees in the same Legacy config
+                if not seenConfigs[cfgId] then
+                    seenConfigs[cfgId] = true
+                    if C_Traits.GetConfigInfo then
+                        local ci = safe(C_Traits.GetConfigInfo, cfgId)
+                        if ci and ci.treeIDs then
+                            for _, sid in ipairs(ci.treeIDs) do
+                                if not seenTrees[sid] then
+                                    seenTrees[sid] = true
+                                    treeIds[#treeIds + 1] = { key = "TREE_" .. sid, id = sid }
+                                end
+                            end
+                        end
+                    end
+                end
+
+                if C_Traits.GetTreeCurrencyInfo then
+                    local cinfo = safe(C_Traits.GetTreeCurrencyInfo, cfgId, tEntry.id, true)
+                    if type(cinfo) == "table" then
+                        for _, ci in ipairs(cinfo) do
+                            if type(ci) == "table" then
+                                local q = tonumber(ci.quantity) or 0
+                                local m = tonumber(ci.maxQuantity) or 0
+                                local s = tonumber(ci.spent) or 0
+                                if q > legacyAvailable then legacyAvailable = q end
+                                if s > legacySpent then legacySpent = s end
+                                if (q + s) > legacyTotal then legacyTotal = q + s end
+                                if m > legacyTotal then legacyTotal = m end
+                            end
+                        end
+                    end
+                end
+
+                local nodes = safe(C_Traits.GetTreeNodes, tEntry.id) or {}
+                for _, nodeId in ipairs(nodes) do
+                    if not seenNodes[nodeId] then
+                        local ni = safe(C_Traits.GetNodeInfo, cfgId, nodeId)
+                        local rank = ni and (tonumber(ni.activeRank) or tonumber(ni.currentRank) or 0) or 0
+                        if rank > 0 then
+                            seenNodes[nodeId] = true
+                            local entryId = ni.activeEntry and ni.activeEntry.entryID
+                            local spellId, spellName = 0, ""
+                            if entryId and C_Traits.GetEntryInfo then
+                                local ei = safe(C_Traits.GetEntryInfo, cfgId, entryId)
+                                if ei and ei.definitionID and C_Traits.GetDefinitionInfo then
+                                    local di = safe(C_Traits.GetDefinitionInfo, ei.definitionID)
+                                    if di then
+                                        spellId = di.spellID or 0
+                                        spellName = (di.overrideName and di.overrideName ~= "" and di.overrideName) or getSpellName(spellId)
+                                    end
+                                end
+                            end
+                            legacyNodes[#legacyNodes + 1] = {
+                                treeId = tEntry.id,
+                                treeKey = tEntry.key,
+                                nodeId = nodeId,
+                                spellId = spellId,
+                                name = spellName,
+                                rank = rank,
+                                maxRank = tonumber(ni.maxRanks) or 0,
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if legacySpent == 0 and #legacyNodes > 0 then
+        for _, n in ipairs(legacyNodes) do
+            legacySpent = legacySpent + (n.rank or 0)
+        end
+    end
+
     local lockouts = {}
     if GetNumSavedInstances and GetSavedInstanceInfo then
         local n = safe(GetNumSavedInstances) or 0
@@ -805,7 +906,7 @@ local function scanForeverSpecifics(c)
     end
 
     local dualSpecUnlocked = ((GetNumTalentGroups and safe(GetNumTalentGroups)) or 1) > 1
-    local legacyPts = (GetTotalAchievementPoints and safe(GetTotalAchievementPoints)) or 0
+    local legacyPts = (legacyTotal > 0 and legacyTotal) or ((GetTotalAchievementPoints and safe(GetTotalAchievementPoints)) or 0)
     local favor = 0
     if C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo then
         local mf = safe(C_CurrencyInfo.GetCurrencyInfo, 3402)
@@ -816,6 +917,9 @@ local function scanForeverSpecifics(c)
         capturedAt = time(),
         dualSpecUnlocked = dualSpecUnlocked,
         legacyPoints = legacyPts,
+        legacySpent = legacySpent,
+        legacyAvailable = legacyAvailable,
+        legacyNodes = legacyNodes,
         legacyTalents = legacyTalents,
         merchantsFavor = favor,
         lockouts = lockouts,
