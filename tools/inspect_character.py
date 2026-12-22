@@ -1022,8 +1022,10 @@ def render_character(root: Path, account_dir: Path, char_key: str, snap: Dict[st
             st = item_stats[iid]
             sc = score_item(st, weights) if weights else 0.0
             suffix_note = f" [suffix:{it.get('suffixID')}]" if it.get("suffixID") else ""
+            bt = str(it.get("bindType") or "").upper()
+            bound_note = " [Soulbound]" if it.get("isBound") else (f" [{bt}]" if bt and bt != "NONE" else "")
             sc_str = f"{sc:6.1f}" if weights else "   n/a"
-            print(f"  id={iid:>6} | score={sc_str} | {str(it.get('name', '')) + suffix_note:<36} | {fmt_stats(st)}")
+            print(f"  id={iid:>6} | score={sc_str} | {str(it.get('name', '')) + suffix_note + bound_note:<44} | {fmt_stats(st)}")
 
     if want_all or "gear" in want:
         show_gear("Bags", bags_slots)

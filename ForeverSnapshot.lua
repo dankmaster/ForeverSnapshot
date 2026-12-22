@@ -371,7 +371,7 @@ local function scanContainerRange(bagIds)
     for _, bag in ipairs(bagIds) do
         local n = safe(getSlots, bag) or 0
         for s = 1, n do
-            local link, count, quality, itemID = nil, 1, 0, 0
+            local link, count, quality, itemID, isBound = nil, 1, 0, 0, nil
             if getInfo then
                 local info = safe(getInfo, bag, s)
                 if info and info.hyperlink then
@@ -379,6 +379,7 @@ local function scanContainerRange(bagIds)
                     count = info.stackCount or 1
                     quality = info.quality or 0
                     itemID = info.itemID or 0
+                    isBound = info.isBound and true or false
                 end
             elseif getLink then
                 link = safe(getLink, bag, s)
@@ -391,6 +392,8 @@ local function scanContainerRange(bagIds)
             if link then
                 local pid, eid, sid, lname = parseLinkFields(link)
                 if itemID == 0 then itemID = pid end
+                local bindMap = { [0] = "none", [1] = "bop", [2] = "boe", [3] = "bou", [4] = "quest" }
+                local _, _, _, ilvl, reqLevel, _, _, _, _, _, sellPrice, _, _, bindType = safe(GetItemInfo, link)
                 slots[#slots + 1] = {
                     bag = bag,
                     slot = s,
@@ -399,6 +402,11 @@ local function scanContainerRange(bagIds)
                     suffixID = sid,
                     count = count,
                     quality = quality,
+                    ilvl = ilvl or 0,
+                    reqLevel = reqLevel or 0,
+                    isBound = isBound,
+                    bindType = bindMap[bindType or 0] or "none",
+                    sellPrice = sellPrice or 0,
                     name = lname,
                     link = link,
                 }
