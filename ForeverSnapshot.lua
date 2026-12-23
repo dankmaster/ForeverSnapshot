@@ -1021,6 +1021,63 @@ local function scanQuests(c)
     c.quests = quests
 end
 
+local function scanRXP(c)
+    local rcd = _G.RXPCData
+    if type(rcd) ~= "table" then
+        return
+    end
+    local out = {
+        capturedAt = time(),
+        guideGroup = rcd.currentGuideGroup or "",
+        guideName = rcd.currentGuideName or "",
+        currentStep = tonumber(rcd.currentStep) or 0,
+    }
+    if LibStub then
+        local ace = safe(LibStub, "AceAddon-3.0", true)
+        local rxp = ace and ace.GetAddon and safe(ace.GetAddon, ace, "RXPGuides", true)
+        local cg = rxp and rxp.currentGuide
+        if type(cg) == "table" then
+            if type(cg.next) == "string" then
+                out.nextGuide = cg.next
+            end
+            if type(cg.steps) == "table" then
+                local total = #cg.steps
+                out.totalSteps = total
+                local startIdx = math.max(1, out.currentStep)
+                local acceptSet, turninSet, completeSet = {}, {}, {}
+                local acceptIds, turninIds, completeIds = {}, {}, {}
+                for i = startIdx, total do
+                    local st = cg.steps[i]
+                    if type(st) == "table" and type(st.elements) == "table" then
+                        for _, el in ipairs(st.elements) do
+                            if type(el) == "table" then
+                                local qid = tonumber(el.questId or el.questID)
+                                local tag = el.tag
+                                if qid and qid > 0 then
+                                    if tag == "accept" and not acceptSet[qid] then
+                                        acceptSet[qid] = true
+                                        acceptIds[#acceptIds + 1] = qid
+                                    elseif tag == "turnin" and not turninSet[qid] then
+                                        turninSet[qid] = true
+                                        turninIds[#turninIds + 1] = qid
+                                    elseif tag == "complete" and not completeSet[qid] then
+                                        completeSet[qid] = true
+                                        completeIds[#completeIds + 1] = qid
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+                out.remainingAccept = acceptIds
+                out.remainingTurnin = turninIds
+                out.remainingComplete = completeIds
+            end
+        end
+    end
+    c.rxp = out
+end
+
 ---------------------------------------------------------------------------
 -- Throttled / Combat-Safe Scheduler
 ---------------------------------------------------------------------------
@@ -1038,6 +1095,7 @@ local SCANNERS = {
     skills = scanProfessions,
     talents = scanTalents,
     quests = scanQuests,
+    rxp = scanRXP,
     collections = scanCollections,
     forever = scanForeverSpecifics,
 }
@@ -1306,7 +1364,7 @@ frame:SetScript("OnEvent", function(_, event, arg1)
     elseif event == "SKILL_LINES_CHANGED" then
         markDirty("skills")
     elseif event == "QUEST_LOG_UPDATE" then
-        markDirty("quests")
+        markDirty("quests", "rxp")
     elseif event == "PLAYER_LEVEL_UP" or event == "UPDATE_SHAPESHIFT_FORM" then
         markDirty("meta", "stats")
     elseif event == "CHARACTER_POINTS_CHANGED" or event == "PLAYER_TALENT_UPDATE" or event == "ACTIVE_TALENT_GROUP_CHANGED" or event == "TRAIT_CONFIG_UPDATED" then
@@ -1326,12 +1384,73 @@ frame:SetScript("OnEvent", function(_, event, arg1)
         dirty.buffs = true
         dirty.gear = true
         dirty.money = true
+        dirty.rxp = true
         flushDirty(false)
     end
 end)
 
 ---------------------------------------------------------------------------
--- Slash Commands: /snap, /snap reload, /snap copy [section], /snap status
+-- On-Demand Public API Surface Dumper (/snap api) — 100% read-only
+---------------------------------------------------------------------------
+
+local function scanApiSurface()
+    local t0 = debugprofilestop and debugprofilestop() or 0
+    local version, build, buildDate, tocVersion = safe(GetBuildInfo)
+    local cNamespaces = {}
+    local cCount = 0
+    local fnCount = 0
+
+    for k, v in pairs(_G) do
+        if type(k) == "string" and k:sub(1, 2) == "C_" and type(v) == "table" then
+            local fns = {}
+            for fk, fv in pairs(v) do
+                if type(fk) == "string" and type(fv) == "function" then
+                    fns[#fns + 1] = fk
+                end
+            end
+            table.sort(fns)
+            cNamespaces[k] = fns
+            cCount = cCount + 1
+            fnCount = fnCount + #fns
+        end
+    end
+
+    local enums = {}
+    if type(_G.Enum) == "table" then
+        for ek, ev in pairs(_G.Enum) do
+            if type(ek) == "string" and type(ev) == "table" then
+                enums[#enums + 1] = ek
+            end
+        end
+        table.sort(enums)
+    end
+
+    local buildKey = string.format("%s.%s", tostring(version or "?"), tostring(build or "?"))
+    local snap = {
+        capturedAt = time(),
+        capturedAtStr = date("%Y-%m-%d %H:%M:%S"),
+        version = version or "",
+        build = build or "",
+        buildDate = buildDate or "",
+        tocVersion = tocVersion or 0,
+        namespaceCount = cCount,
+        functionCount = fnCount,
+        enumCount = #enums,
+        cNamespaces = cNamespaces,
+        enums = enums,
+    }
+
+    ForeverSnapshotDB = ForeverSnapshotDB or {}
+    ForeverSnapshotDB.apiSurfaces = ForeverSnapshotDB.apiSurfaces or {}
+    ForeverSnapshotDB.apiSurfaces[buildKey] = snap
+    ForeverSnapshotDB.latestApiBuild = buildKey
+
+    local dt = debugprofilestop and (debugprofilestop() - t0) or 0
+    return snap, buildKey, dt
+end
+
+---------------------------------------------------------------------------
+-- Slash Commands: /snap, /snap reload, /snap copy [section], /snap api, /snap status
 ---------------------------------------------------------------------------
 
 SLASH_FOREVERSNAPSHOT1 = "/snap"
@@ -1342,7 +1461,16 @@ SlashCmdList["FOREVERSNAPSHOT"] = function(msg)
     cmd = cmd or ""
     arg = arg or ""
 
-    if cmd == "copy" then
+    if cmd == "api" then
+        local snap, buildKey, dt = scanApiSurface()
+        print(string.format("|cff00ff99[ForeverSnapshot]|r API surface captured for build %s (TOC %s): %d C_* namespaces, %d functions, %d Enums in %.2f ms. Use '/snap reload' to save to disk or '/snap copy api' for JSON.",
+            buildKey, tostring(snap.tocVersion), snap.namespaceCount, snap.functionCount, snap.enumCount, dt))
+    elseif cmd == "copy" then
+        if arg == "api" then
+            local snap = scanApiSurface()
+            showCopyWindow(toJson(snap), "api")
+            return
+        end
         flushDirty(true)
         local c = ensureDB()
         local alias = {
@@ -1353,6 +1481,8 @@ SlashCmdList["FOREVERSNAPSHOT"] = function(msg)
             pets = "collections",
             legacy = "forever",
             lockouts = "forever",
+            guide = "rxp",
+            restedxp = "rxp",
         }
         local sec = alias[arg] or arg
         if sec == "all" then
@@ -1360,7 +1490,6 @@ SlashCmdList["FOREVERSNAPSHOT"] = function(msg)
         elseif sec ~= "" and c[sec] ~= nil then
             showCopyWindow(toJson({ meta = c.meta, [sec] = c[sec] }), sec)
         else
-            -- Default compact raw core (keeps clipboard & chat context clean)
             local core = {
                 meta = c.meta,
                 money = c.money,
@@ -1386,10 +1515,9 @@ SlashCmdList["FOREVERSNAPSHOT"] = function(msg)
         local fl = (c.snapMeta and c.snapMeta.flushes) or 0
         print(string.format("|cff00ff99[ForeverSnapshot]|r Key=%s | Last=%s | Flushes=%d | LastFlush=%.2f ms", getCharKey(), ts, fl, ms))
     else
-        -- Default: /snap -> lightweight RAM refresh (auto-writes to disk on /reload or logout)
         flushDirty(true)
         local c = ensureDB()
         local ms = (c.snapMeta and c.snapMeta.lastFlushMs) or 0
-        print(string.format("|cff00ff99[ForeverSnapshot]|r Snapshot refreshed in %.2f ms. Use '/snap reload' to flush to disk now, or '/snap copy [section]' for raw JSON.", ms))
+        print(string.format("|cff00ff99[ForeverSnapshot]|r Snapshot refreshed in %.2f ms. Use '/snap reload' to flush to disk now, '/snap copy [section]' for raw JSON, or '/snap api' to snapshot public C_* APIs.", ms))
     end
 end
