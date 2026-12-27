@@ -12,7 +12,7 @@ A `/snap copy` paste contains a compact **core** JSON object (or a single sectio
 
 | Key | Contents & How to Interpret |
 |---|---|
-| `meta` | Character identity (`name`, `realm`, `classFile`, `race`, `faction`, `level`, `xp`/`xpMax`/`xpRested`), location (`zone`, `subZone`, `x`, `y`), current shapeshift `formName` (`"Humanoid"`, `"Dire Bear Form"`, etc.), and `updatedAtStr`. |
+| `meta` | Character identity (`name`, `realm`, `classFile`, `race`, `faction`, `level`, `xp`/`xpMax`/`xpRested`), location (`zone`, `subZone`, `x`, `y`; inside instances use `lastPosition`), current shapeshift `formName` (`"Humanoid"`, `"Dire Bear Form"`, etc.), and `updatedAtStr`. |
 | `money` | Total gold in **copper** (`10000` = `1g`, `100` = `1s`; e.g., `724258` = `72g 42s 58c`). |
 | `stats` | Live combat stats **in `stats.formName`** (note: Druids in `"Humanoid"` form will show un-multiplied Bear HP/Armor — check `formName` before evaluating tank EHP!). Includes `hpMax`, `powerType`/`powerMax`, `attributes.{str,agi,sta,int,spi}`, `armor`, `defense`, `dodge`/`parry`/`block` (%), `meleeCrit`/`rangedCrit`/`spellCrit` (%), `hitModifier`, `attackPower`, `spellBonusDmg`/`spellBonusHeal`, `mp5Base`/`mp5Casting`, `resistances`. |
 | `equipped` | Map keyed by WoW 0-based `slot` (`1`=Head, `2`=Neck, `3`=Shoulder, `4`=Shirt, `5`=Chest, `6`=Waist, `7`=Legs, `8`=Feet, `9`=Wrist, `10`=Hands, `11`=Finger1, `12`=Finger2, `13`=Trinket1, `14`=Trinket2, `15`=Back, `16`=MainHand, `17`=OffHand, `18`=Ranged/Relic, `19`=Tabard). Each item has `itemID`, `enchantID` (`0` = unenchanted), `suffixID` (non-zero = random enchant like *of the Monkey*), `name`, `ilvl`, `reqLevel`, `quality` (1=Common, 2=Uncommon, 3=Rare, 4=Epic), `itemSubType` (Leather/Plate/etc.), `dur`/`durMax`. |
@@ -21,6 +21,7 @@ A `/snap copy` paste contains a compact **core** JSON object (or a single sectio
 | `talents` | WoW: Forever uses modern **`traitNodes[]`** (`nodeId`, `spellId`, `name`, `rank`, `maxRank`) plus `activeGroup`/`numGroups` for Dual Spec. |
 | `currencies` | Map keyed by `currencyID` — notably **`3402` = Merchant's Favor** (used to buy BoP Forever recipes/enchants) and `1792` = Honor Points. |
 | `forever` | WoW: Forever-specific state: `dualSpecUnlocked`, `merchantsFavor`, `legacyPoints`, `legacyTalents.{reagentEconomy, permanence, gourmand}`, and `lockouts[]`. |
+| `rxp` | RestedXP: `guideName`, `currentStep`/`totalSteps`, `nextGuide`, `steps[]` (open earlier steps, the current step and the next 8, each with `actions[{ tag, text, questId, x, y, zone, done }]`) and remaining quest IDs. `/snap copy rxp`. |
 | *(On-demand sections)* | Only included if the user ran `/snap copy <section>` or `/snap copy all`: **`bags`** (incl. `keyring`), **`bank`**, **`quests`** (active Quest Log + objectives), **`reputations`**, **`mail`**, **`collections`** (mounts, companions, active combat pet). |
 
 ### Asking the User for More Data (Without Bloating Context)

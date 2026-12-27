@@ -80,7 +80,7 @@ ForeverSnapshotDB = {
 
 | Section Key | Copy Alias | Trigger Events | Raw Fields |
 |---|---|---|---|
-| `meta` | `meta` | `PLAYER_ENTERING_WORLD`, `PLAYER_LEVEL_UP`, `UPDATE_SHAPESHIFT_FORM`, any flush | `schemaVersion`, `name`, `realm`, `fullKey`, `class`, `classFile`, `race`, `raceFile`, `faction`, `level`, `xp`, `xpMax`, `xpRested`, `zone`, `subZone`, `mapID`, `x`, `y`, `formIndex`, `formName`, `updatedAt`, `updatedAtStr` |
+| `meta` | `meta` | `PLAYER_ENTERING_WORLD`, `PLAYER_LEVEL_UP`, `UPDATE_SHAPESHIFT_FORM`, any flush | `schemaVersion`, `name`, `realm`, `fullKey`, `class`, `classFile`, `race`, `raceFile`, `faction`, `level`, `xp`, `xpMax`, `xpRested`, `zone`, `subZone`, `mapID`, `x`, `y`, `lastPosition`, `formIndex`, `formName`, `updatedAt`, `updatedAtStr` |
 | `stats` | `stats` | Gear/form/talent/aura changes (never in combat) | `capturedAt`, `formIndex`, `formName`, `hpMax`, `powerType`, `powerMax`, `attributes.{str,agi,sta,int,spi}.{base,effective,posBuff,negBuff}`, `armor.{base,effective,bonus,posBuff,negBuff}`, `defense.{base,modifier,total}`, `dodge`, `parry`, `block`, `meleeCrit`, `rangedCrit`, `spellCrit`, `hitModifier`, `spellHitModifier`, `attackPower.{base,posBuff,negBuff,total}`, `rangedAttackPower`, `mainSpeed`, `offSpeed`, `mainDmgMin`, `mainDmgMax`, `spellBonusDmg`, `spellBonusHeal`, `spellSchools[2..7]`, `mp5Base`, `mp5Casting`, `moveSpeedPct`, `resistances.{holy,fire,nature,frost,shadow,arcane}` |
 | `equipped` | `gear` | `PLAYER_EQUIPMENT_CHANGED`, `UNIT_INVENTORY_CHANGED` (`"player"`) | Map `[0..19]` (`0`=Ammo, `1`=Head, `2`=Neck, `3`=Shoulder, `4`=Shirt, `5`=Chest, `6`=Waist, `7`=Legs, `8`=Feet, `9`=Wrist, `10`=Hands, `11`=Finger1, `12`=Finger2, `13`=Trinket1, `14`=Trinket2, `15`=Back, `16`=MainHand, `17`=OffHand, `18`=Ranged, `19`=Tabard). Each slot: `slot`, `itemID`, `enchantID`, `suffixID`, `link`, `name`, `quality`, `ilvl`, `reqLevel`, `itemType`, `itemSubType`, `equipLoc`, `dur`, `durMax` |
 | `buffs` | `buffs` | `UNIT_AURA` (`"player"`, 5s debounce, out of combat) | `capturedAt`, `helpful[]`, `harmful[]` (`{ name, spellId, stacks, duration, remaining, source }`), `weaponEnchants.{hasMain, mainExpSec, mainCharges, mainId, hasOff, offExpSec, offCharges, offId}` |
@@ -95,6 +95,7 @@ ForeverSnapshotDB = {
 | `mail` | `mail` | `MAIL_SHOW`, `MAIL_INBOX_UPDATE` (preserved when closed) | `updatedAt`, `count`, `inbox[{ sender, subject, money, cod, daysLeft, wasRead, items[{ name, count, link }] }]` |
 | `collections` | `mounts`, `pets` | `COMPANION_LEARNED`, `UNIT_PET` (`"player"`) | `capturedAt`, `mounts[{ id, spellId, name }]`, `companions[{ id/speciesID, name, ... }]`, `activePet` (`{ name, level, family, hpMax, happiness }` or `nil`) |
 | `forever` | `legacy`, `lockouts` | Currency/talent/instance updates | `capturedAt`, `dualSpecUnlocked`, `legacyPoints`, `legacyTalents.{reagentEconomy, permanence, gourmand}`, `merchantsFavor`, `lockouts[{ name, id, resetSec, difficulty, isRaid, maxPlayers, progress }]` |
+| `rxp` | `rxp`, `guide` | `QUEST_LOG_UPDATE`, every 15 s out of combat, logout | `capturedAt`, `guideGroup`, `guideName`, `currentStep`, `totalSteps`, `nextGuide`, `steps[{ step, sticky, actions[] }]`, `remainingAccept[]`, `remainingTurnin[]`, `remainingComplete[]` |
 | `snapMeta` | *(internal)* | Every flush | `flushes`, `lastFlushMs`, `lastSections[]` |
 
 ---

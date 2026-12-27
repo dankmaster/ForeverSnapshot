@@ -134,6 +134,11 @@ local function scanMeta(c)
     end
 
     local now = time()
+    -- Instances have no player map position. Keep the last known one next to the live zone.
+    local lastPosition = c.meta and c.meta.lastPosition
+    if px and py then
+        lastPosition = { zone = zone, subZone = subZone, mapID = mapID, x = px, y = py, at = now }
+    end
     c.meta = {
         schemaVersion = SCHEMA_VERSION,
         name = name,
@@ -153,6 +158,7 @@ local function scanMeta(c)
         mapID = mapID,
         x = px,
         y = py,
+        lastPosition = lastPosition,
         formIndex = formIdx,
         formName = formName,
         updatedAt = now,
@@ -1021,6 +1027,62 @@ local function scanQuests(c)
     c.quests = quests
 end
 
+local RXP_UPCOMING_STEPS = 8
+
+local function cleanText(t)
+    if type(t) ~= "string" then return "" end
+    t = t:gsub("|T.-|t", ""):gsub("|A.-|a", "")
+    t = t:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|cn[^:|]+:", ""):gsub("|cRXP_%u+_", ""):gsub("|r", "")
+    t = t:gsub("|H.-|h", ""):gsub("|h", "")
+    t = t:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+    return t
+end
+
+local function getMapName(mapID)
+    local info = C_Map and C_Map.GetMapInfo and safe(C_Map.GetMapInfo, mapID)
+    return info and info.name or nil
+end
+
+-- Compact, plain-text copy of one RestedXP step (never references the live tables).
+local function describeRXPStep(step, index)
+    local out = { step = index, sticky = step.sticky and true or nil, actions = {} }
+    if type(step.elements) ~= "table" then return out end
+    for _, el in ipairs(step.elements) do
+        if type(el) == "table" then
+            local qid = tonumber(el.questId or el.questID)
+            if qid and qid <= 0 then qid = nil end
+            local text = cleanText(el.text)
+            if qid and (text == "" or text:find("*quest*", 1, true)) then
+                local title = cleanText(el.title)
+                if title == "" and C_QuestLog and C_QuestLog.GetTitleForQuestID then
+                    title = cleanText(safe(C_QuestLog.GetTitleForQuestID, qid))
+                end
+                if title == "" then title = "quest " .. qid end
+                if text == "" then
+                    text = title
+                else
+                    local a, b = text:find("*quest*", 1, true)
+                    text = text:sub(1, a - 1) .. title .. text:sub(b + 1)
+                end
+            end
+            local x, y, zone = tonumber(el.x), tonumber(el.y), tonumber(el.zone)
+            if text ~= "" or qid or (x and y) then
+                out.actions[#out.actions + 1] = {
+                    tag = el.tag,
+                    text = text ~= "" and text or nil,
+                    questId = qid,
+                    x = x and math.floor(x * 10 + 0.5) / 10 or nil,
+                    y = y and math.floor(y * 10 + 0.5) / 10 or nil,
+                    mapID = zone,
+                    zone = zone and getMapName(zone) or nil,
+                    done = (el.completed or el.skip) and true or nil,
+                }
+            end
+        end
+    end
+    return out
+end
+
 local function scanRXP(c)
     local rcd = _G.RXPCData
     if type(rcd) ~= "table" then
@@ -1032,47 +1094,47 @@ local function scanRXP(c)
         guideName = rcd.currentGuideName or "",
         currentStep = tonumber(rcd.currentStep) or 0,
     }
-    if LibStub then
-        local ace = safe(LibStub, "AceAddon-3.0", true)
-        local rxp = ace and ace.GetAddon and safe(ace.GetAddon, ace, "RXPGuides", true)
-        local cg = rxp and rxp.currentGuide
-        if type(cg) == "table" then
-            if type(cg.next) == "string" then
-                out.nextGuide = cg.next
+    -- LibStub is a callable table, not a function, so use its method.
+    local ace = LibStub and LibStub.GetLibrary and safe(LibStub.GetLibrary, LibStub, "AceAddon-3.0", true)
+    local rxp = ace and safe(ace.GetAddon, ace, "RXPGuides", true)
+    local cg = rxp and rxp.currentGuide
+    if type(cg) == "table" then
+        if type(cg.next) == "string" then
+            out.nextGuide = cg.next
+        end
+        if type(cg.steps) == "table" then
+            local total = #cg.steps
+            out.totalSteps = total
+            local startIdx = math.max(1, out.currentStep)
+            out.steps = {}
+            for i = 1, math.min(total, startIdx + RXP_UPCOMING_STEPS) do
+                local st = cg.steps[i]
+                -- Earlier steps can stay open alongside the current one ("sticky").
+                if type(st) == "table" and (i >= startIdx or (st.sticky and st.active)) then
+                    local d = safe(describeRXPStep, st, i)
+                    if d and #d.actions > 0 then
+                        out.steps[#out.steps + 1] = d
+                    end
+                end
             end
-            if type(cg.steps) == "table" then
-                local total = #cg.steps
-                out.totalSteps = total
-                local startIdx = math.max(1, out.currentStep)
-                local acceptSet, turninSet, completeSet = {}, {}, {}
-                local acceptIds, turninIds, completeIds = {}, {}, {}
-                for i = startIdx, total do
-                    local st = cg.steps[i]
-                    if type(st) == "table" and type(st.elements) == "table" then
-                        for _, el in ipairs(st.elements) do
-                            if type(el) == "table" then
-                                local qid = tonumber(el.questId or el.questID)
-                                local tag = el.tag
-                                if qid and qid > 0 then
-                                    if tag == "accept" and not acceptSet[qid] then
-                                        acceptSet[qid] = true
-                                        acceptIds[#acceptIds + 1] = qid
-                                    elseif tag == "turnin" and not turninSet[qid] then
-                                        turninSet[qid] = true
-                                        turninIds[#turninIds + 1] = qid
-                                    elseif tag == "complete" and not completeSet[qid] then
-                                        completeSet[qid] = true
-                                        completeIds[#completeIds + 1] = qid
-                                    end
-                                end
-                            end
+            local seen = { accept = {}, turnin = {}, complete = {} }
+            local ids = { accept = {}, turnin = {}, complete = {} }
+            for i = startIdx, total do
+                local st = cg.steps[i]
+                if type(st) == "table" and type(st.elements) == "table" then
+                    for _, el in ipairs(st.elements) do
+                        local tag = type(el) == "table" and el.tag
+                        local qid = tag and seen[tag] and tonumber(el.questId or el.questID)
+                        if qid and qid > 0 and not seen[tag][qid] then
+                            seen[tag][qid] = true
+                            ids[tag][#ids[tag] + 1] = qid
                         end
                     end
                 end
-                out.remainingAccept = acceptIds
-                out.remainingTurnin = turninIds
-                out.remainingComplete = completeIds
             end
+            out.remainingAccept = ids.accept
+            out.remainingTurnin = ids.turnin
+            out.remainingComplete = ids.complete
         end
     end
     c.rxp = out
@@ -1378,16 +1440,20 @@ frame:SetScript("OnEvent", function(_, event, arg1)
             markAuraDirty()
         end
     elseif event == "PLAYER_LOGOUT" then
-        -- Final quick refresh of volatile state right before WoW writes SavedVariables
-        dirty.meta = true
-        dirty.stats = true
-        dirty.buffs = true
-        dirty.gear = true
-        dirty.money = true
-        dirty.rxp = true
-        flushDirty(false)
+        -- Unit, map and stat APIs already return empty values here. Rescanning would replace the
+        -- last good snapshot with zeros. RestedXP progress lives in plain Lua tables and is safe.
+        safe(scanRXP, ensureDB())
     end
 end)
+
+-- Walking fires no event. Keep position, XP and guide step at most 15 s old for the next save.
+if C_Timer and C_Timer.NewTicker then
+    C_Timer.NewTicker(15, function()
+        dirty.meta = true
+        dirty.rxp = true
+        flushDirty(false)
+    end)
+end
 
 ---------------------------------------------------------------------------
 -- On-Demand Public API Surface Dumper (/snap api) — 100% read-only
