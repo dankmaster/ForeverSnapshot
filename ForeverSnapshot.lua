@@ -9,6 +9,8 @@ local dirty = {}
 local flushTimer = nil
 local auraTimer = nil
 local bankOpen = false
+local mailOpen = false
+local mailTimer = nil
 local charKey = nil
 local copyFrame = nil
 
@@ -466,18 +468,27 @@ local function scanMail(c)
     if not GetInboxNumItems or not GetInboxHeaderInfo then
         return
     end
-    local n = safe(GetInboxNumItems) or 0
+    -- Away from a mailbox the client reports an empty inbox. Keep the last one read.
+    if not mailOpen then
+        return
+    end
+    local n, total = safe(GetInboxNumItems)
+    n = n or 0
     local inbox = {}
     for i = 1, n do
-        local _, _, sender, subject, money, cod, daysLeft, itemCount, wasRead = safe(GetInboxHeaderInfo, i)
+        local _, _, sender, subject, money, cod, daysLeft, _, wasRead = safe(GetInboxHeaderInfo, i)
         if sender or subject then
             local items = {}
-            if (itemCount or 0) > 0 and GetInboxItem then
-                for a = 1, 12 do
-                    local iname, _, _, count = safe(GetInboxItem, i, a)
-                    if iname then
-                        local ilink = GetInboxItemLink and safe(GetInboxItemLink, i, a)
-                        items[#items + 1] = { name = iname, count = count or 1, link = ilink or "" }
+            if GetInboxItem then
+                for a = 1, ATTACHMENTS_MAX_RECEIVE or 16 do
+                    -- An item the client has not loaded yet has an ID but no name.
+                    local iname, itemID, _, count = safe(GetInboxItem, i, a)
+                    if iname or itemID then
+                        local ilink = GetInboxItemLink and safe(GetInboxItemLink, i, a) or ""
+                        if not iname or iname == "" then
+                            iname = ilink:match("%[(.-)%]") or ("item:" .. tostring(itemID))
+                        end
+                        items[#items + 1] = { id = itemID, name = iname, count = count or 1, link = ilink }
                     end
                 end
             end
@@ -495,6 +506,8 @@ local function scanMail(c)
     c.mail = {
         updatedAt = time(),
         count = #inbox,
+        -- The client lists a limited number at a time; total includes the ones still waiting.
+        total = math.max(total or 0, #inbox),
         inbox = inbox,
     }
 end
@@ -1244,6 +1257,27 @@ local function markDirty(...)
     end
 end
 
+-- Read the inbox on the next frame. With the normal 2 s delay, a mailbox that is closed
+-- right after the mail is taken would never be read.
+local function markMailDirty()
+    dirty.mail = true
+    if mailTimer or inCombat() then
+        return
+    end
+    if C_Timer and C_Timer.After then
+        mailTimer = true
+        C_Timer.After(0, function()
+            mailTimer = nil
+            if not inCombat() then
+                dirty.mail = nil
+                safe(scanMail, ensureDB())
+            end
+        end)
+    else
+        flushDirty(false)
+    end
+end
+
 local function markAuraDirty()
     dirty.buffs = true
     dirty.stats = true
@@ -1378,6 +1412,7 @@ local EVENTS = {
     "PLAYERBANKSLOTS_CHANGED",
     "MAIL_SHOW",
     "MAIL_INBOX_UPDATE",
+    "MAIL_CLOSED",
     "PLAYER_MONEY",
     "CURRENCY_DISPLAY_UPDATE",
     "UPDATE_FACTION",
@@ -1402,6 +1437,7 @@ end
 
 frame:SetScript("OnEvent", function(_, event, arg1)
     if event == "PLAYER_ENTERING_WORLD" then
+        mailOpen = false
         -- Initial lightweight capture 2s after load so login stays instant
         if C_Timer and C_Timer.After then
             C_Timer.After(2.0, function()
@@ -1437,8 +1473,18 @@ frame:SetScript("OnEvent", function(_, event, arg1)
         if bankOpen then
             markDirty("bank")
         end
-    elseif event == "MAIL_SHOW" or event == "MAIL_INBOX_UPDATE" then
+    elseif event == "MAIL_SHOW" then
+        mailOpen = true
         markDirty("mail")
+    elseif event == "MAIL_INBOX_UPDATE" then
+        if not mailOpen and MailFrame and MailFrame:IsShown() then
+            mailOpen = true
+        end
+        if mailOpen then
+            markMailDirty()
+        end
+    elseif event == "MAIL_CLOSED" then
+        mailOpen = false
     elseif event == "PLAYER_MONEY" or event == "CURRENCY_DISPLAY_UPDATE" then
         markDirty("money", "forever")
     elseif event == "UPDATE_FACTION" then
