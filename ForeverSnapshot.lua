@@ -14,16 +14,20 @@ local mailTimer = nil
 local charKey = nil
 local copyFrame = nil
 
--- Safe pcall wrapper returning nil on error
+-- Safe pcall wrapper returning nil on error. Passes on every value: some calls
+-- have useful ones after the tenth (GetItemInfo: vendor price and bind type).
+local function dropStatus(ok, ...)
+    if ok then
+        return ...
+    end
+    return nil
+end
+
 local function safe(fn, ...)
     if type(fn) ~= "function" then
         return nil
     end
-    local ok, a, b, c, d, e, f, g, h, i, j = pcall(fn, ...)
-    if not ok then
-        return nil
-    end
-    return a, b, c, d, e, f, g, h, i, j
+    return dropStatus(pcall(fn, ...))
 end
 
 local function inCombat()
