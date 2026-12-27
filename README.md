@@ -90,8 +90,8 @@ ForeverSnapshotDB = {
 | `money` | *(in `core`)* | `PLAYER_MONEY` | Integer copper amount (`10000` = 1g) |
 | `currencies` | `currencies` | `CURRENCY_DISPLAY_UPDATE` | Map `[currencyID] = { id, name, quantity, maxQuantity }` (always includes Merchant's Favor `3402`) |
 | `reputations` | `reps` | `UPDATE_FACTION` | Array of `{ name, factionId, standingId, barMin, barMax, barValue }` (`standingId`: 1=Hated .. 4=Neutral .. 8=Exalted) |
-| `bags` | `bags` | `BAG_UPDATE_DELAYED` | `updatedAt`, `slots[]` (bags `0..4`), `keyring[]` (bag `-2`). Each slot: `{ bag, slot, itemID, enchantID, suffixID, count, quality, name, link }` |
-| `bank` | `bank` | `BANKFRAME_OPENED`, `PLAYERBANKSLOTS_CHANGED` (preserved when closed) | `updatedAt`, `purchasedBagSlots`, `slotsFull`, `slots[]` (containers `-1`, `5..10`) |
+| `bags` | `bags` | `BAG_UPDATE_DELAYED` | `updatedAt`, `slots[]` (bags `0..4`, reagent bag `5`), `keyring[]` (bag `-1`). Each slot: `{ bag, slot, itemID, enchantID, suffixID, count, quality, name, link }` |
+| `bank` | `bank` | `BANKFRAME_OPENED`, `PLAYERBANKSLOTS_CHANGED`, `BAG_UPDATE_DELAYED` while open (preserved when closed) | `updatedAt`, `purchasedBagSlots`, `slotsFull`, `slots[]` (bank tabs, containers `6..14`) |
 | `mail` | `mail` | `MAIL_SHOW`, `MAIL_INBOX_UPDATE` (preserved when closed) | `updatedAt`, `count`, `inbox[{ sender, subject, money, cod, daysLeft, wasRead, items[{ name, count, link }] }]` |
 | `collections` | `mounts`, `pets` | `COMPANION_LEARNED`, `UNIT_PET` (`"player"`) | `capturedAt`, `mounts[{ id, spellId, name }]`, `companions[{ id/speciesID, name, ... }]`, `activePet` (`{ name, level, family, hpMax, happiness }` or `nil`) |
 | `forever` | `legacy`, `lockouts` | Currency/talent/instance updates | `capturedAt`, `dualSpecUnlocked`, `legacyPoints`, `legacyTalents.{reagentEconomy, permanence, gourmand}`, `merchantsFavor`, `lockouts[{ name, id, resetSec, difficulty, isRaid, maxPlayers, progress }]` |

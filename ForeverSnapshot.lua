@@ -422,11 +422,28 @@ local function scanContainerRange(bagIds)
     return slots
 end
 
+-- Bags, keyring and bank have other container IDs in Forever than in the older Classic clients:
+-- 5 is the reagent bag, -1 the keyring and 6..14 the bank tabs. Read them from the client.
+local function containerIDs()
+    local idx = Enum and Enum.BagIndex
+    if not (idx and idx.CharacterBankTab_1) then
+        return { 0, 1, 2, 3, 4 }, { -2 }, { -1, 5, 6, 7, 8, 9, 10 }
+    end
+    local bags, bank = { 0, 1, 2, 3, 4 }, {}
+    if idx.ReagentBag then bags[#bags + 1] = idx.ReagentBag end
+    for i = 1, 9 do
+        local tab = idx["CharacterBankTab_" .. i]
+        if tab then bank[#bank + 1] = tab end
+    end
+    return bags, { idx.Keyring }, bank
+end
+
 local function scanBags(c)
+    local bags, keyring = containerIDs()
     c.bags = {
         updatedAt = time(),
-        slots = scanContainerRange({ 0, 1, 2, 3, 4 }),
-        keyring = scanContainerRange({ -2 }),
+        slots = scanContainerRange(bags),
+        keyring = scanContainerRange(keyring),
     }
 end
 
@@ -434,8 +451,7 @@ local function scanBank(c)
     if not bankOpen then
         return
     end
-    -- Classic bank container IDs: -1 (main bank) and 5..10 (bank bags)
-    local bankBags = { -1, 5, 6, 7, 8, 9, 10 }
+    local _, _, bankBags = containerIDs()
     local slots = scanContainerRange(bankBags)
     local numSlots, full = safe(GetNumBankSlots)
     c.bank = {
@@ -1408,6 +1424,10 @@ frame:SetScript("OnEvent", function(_, event, arg1)
         end
     elseif event == "BAG_UPDATE_DELAYED" then
         markDirty("bags")
+        -- Bank tabs are ordinary containers in Forever, so moves in them arrive here.
+        if bankOpen then
+            markDirty("bank")
+        end
     elseif event == "BANKFRAME_OPENED" then
         bankOpen = true
         markDirty("bank")
