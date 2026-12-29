@@ -36,7 +36,7 @@ Aliases: `/snap` or `/fsnap`
 | `/snap` | Immediate lightweight refresh of all sections into RAM (prints execution time in ms). Automatically written to disk on your next `/reload` or logout. | No (writes on logout/reload) |
 | `/snap reload` (or `/snap rl`) | Full refresh + single `ReloadUI()` so `SavedVariables/ForeverSnapshot.lua` is flushed to disk immediately (including fresh enchants on already-equipped gear). | Yes (1× automatic) |
 | `/snap copy` | Refreshes live data and opens a pre-selected **Raw JSON** copy window with the compact **core** payload (`meta`, `money`, `stats`, `equipped`, `buffs`, `currencies`, `skills`, `talents`, `forever`). Press `Ctrl+C`, then `Esc`. | **No** |
-| `/snap copy <section>` | Opens the Raw JSON copy window for **one specific section** (`meta` + that section). Supported names & aliases: `stats`, `gear` (`equipped`), `buffs`, `skills` (`profs`), `talents`, `quests`, `currencies`, `reps` (`reputations`), `bags`, `bank`, `mail`, `collections` (`mounts`, `pets`), `forever` (`legacy`, `lockouts`). | **No** |
+| `/snap copy <section>` | Opens the Raw JSON copy window for **one specific section** (`meta` + that section). Supported names & aliases: `stats`, `gear` (`equipped`), `buffs`, `skills` (`profs`), `talents`, `quests`, `currencies`, `reps` (`reputations`), `bags`, `bank`, `mail`, `collections` (`mounts`, `pets`), `forever` (`lockouts`), `legacyChallenges` (`legacy`). | **No** |
 | `/snap copy all` | Opens the Raw JSON copy window with **every section** (including all bag/bank slots, quests, reputations, mail, and collections). | **No** |
 | `/snap status` | Prints character key, last snapshot timestamp, total flush count, and last flush duration in ms. | No |
 
@@ -70,6 +70,7 @@ ForeverSnapshotDB = {
       mail        = { ... },
       collections = { ... },
       forever     = { ... },
+      legacyChallenges = { ... },
       snapMeta    = { ... },
     }
   }
@@ -94,7 +95,8 @@ ForeverSnapshotDB = {
 | `bank` | `bank` | `BANKFRAME_OPENED`, `PLAYERBANKSLOTS_CHANGED`, `BAG_UPDATE_DELAYED` while open (preserved when closed) | `updatedAt`, `purchasedBagSlots`, `slotsFull`, `slots[]` (bank tabs, containers `6..14`) |
 | `mail` | `mail` | `MAIL_SHOW`, `MAIL_INBOX_UPDATE` (preserved when closed) | `updatedAt`, `count`, `total` (including mail the client has not listed yet), `inbox[{ sender, subject, money, cod, daysLeft, wasRead, items[{ id, name, count, link }] }]` |
 | `collections` | `mounts`, `pets` | `COMPANION_LEARNED`, `UNIT_PET` (`"player"`) | `capturedAt`, `mounts[{ id, spellId, name }]`, `companions[{ id/speciesID, name, ... }]`, `activePet` (`{ name, level, family, hpMax, happiness }` or `nil`) |
-| `forever` | `legacy`, `lockouts` | Currency/talent/instance updates | `capturedAt`, `dualSpecUnlocked`, `legacyPoints`, `legacyTalents.{reagentEconomy, permanence, gourmand}`, `merchantsFavor`, `lockouts[{ name, id, resetSec, difficulty, isRaid, maxPlayers, progress }]` |
+| `forever` | `lockouts` | Currency/talent/instance updates | `capturedAt`, `dualSpecUnlocked`, `legacyPoints`, `legacyTalents.{reagentEconomy, permanence, gourmand}`, `merchantsFavor`, `lockouts[{ name, id, resetSec, difficulty, isRaid, maxPlayers, progress }]` |
+| `legacyChallenges` | `legacy`, `challenges` | `ACHIEVEMENT_EARNED`, `CRITERIA_UPDATE` (at most once a minute) | `capturedAt`, `earned` (points), `list[{ id, name, description, category, points, done, date, criteria[{ text, done, quantity, required }] }]` (`done` is account-wide, `criteria` only on unfinished ones) |
 | `rxp` | `rxp`, `guide` | `QUEST_LOG_UPDATE`, every 15 s out of combat, logout | `capturedAt`, `guideGroup`, `guideName`, `currentStep`, `totalSteps`, `nextGuide`, `steps[{ step, sticky, actions[] }]`, `remainingAccept[]`, `remainingTurnin[]`, `remainingComplete[]` |
 | `snapMeta` | *(internal)* | Every flush | `flushes`, `lastFlushMs`, `lastSections[]` |
 

@@ -11,6 +11,7 @@ local auraTimer = nil
 local bankOpen = false
 local mailOpen = false
 local mailTimer = nil
+local criteriaMoved = false
 local charKey = nil
 local copyFrame = nil
 
@@ -973,6 +974,79 @@ local function scanForeverSpecifics(c)
     }
 end
 
+-- Which Legacy challenges the account has finished and what is left of the others. The game lists
+-- them as achievements, and only the ones that pay a Legacy point are kept.
+-- Who finished one is not saved: wasEarnedByMe is true on every character of the account.
+local function scanLegacyChallenges(c)
+    if not (GetCategoryList and GetCategoryNumAchievements and GetAchievementInfo and C_Traits and C_Traits.GetTraitCurrencyForAchievement) then
+        return
+    end
+    local consts = rawget(_G, "Constants")
+    consts = type(consts) == "table" and consts.LegacyConsts
+    local currencyID = type(consts) == "table" and consts.LEGACY_POINTS_TRAIT_CURRENCY_ID or 4225
+
+    local list, seen = {}, {}
+    local earned = 0
+    local function add(id, category)
+        if not id or seen[id] then return end
+        seen[id] = true
+        local points = tonumber((safe(C_Traits.GetTraitCurrencyForAchievement, currencyID, id))) or 0
+        if points <= 0 then return end
+        local _, name, _, completed, month, day, year, description = safe(GetAchievementInfo, id)
+        if not name then return end
+        local entry = {
+            id = id,
+            name = name,
+            description = description or "",
+            category = category,
+            points = points,
+            done = completed and true or false,
+        }
+        if completed then
+            earned = earned + points
+            if year and month and day then
+                entry.date = string.format("%04d-%02d-%02d", year < 100 and year + 2000 or year, month, day)
+            end
+        else
+            local criteria = {}
+            for i = 1, tonumber((safe(GetAchievementNumCriteria, id))) or 0 do
+                local text, _, met, quantity, required = safe(GetAchievementCriteriaInfo, id, i)
+                criteria[i] = {
+                    text = text or "",
+                    done = met and true or false,
+                    quantity = tonumber(quantity) or 0,
+                    required = tonumber(required) or 0,
+                }
+            end
+            entry.criteria = criteria
+        end
+        list[#list + 1] = entry
+    end
+
+    for _, categoryID in ipairs(safe(GetCategoryList) or {}) do
+        local category = safe(GetCategoryInfo, categoryID) or ""
+        for index = 1, tonumber((safe(GetCategoryNumAchievements, categoryID))) or 0 do
+            local id = safe(GetAchievementInfo, categoryID, index)
+            add(id, category)
+            -- Only one step of a series (level 25, 45, 60) may be listed: follow it both ways.
+            local step = id and safe(GetPreviousAchievement, id)
+            while step and not seen[step] do
+                add(step, category)
+                step = safe(GetPreviousAchievement, step)
+            end
+            step = id and safe(GetNextAchievement, id)
+            while step and not seen[step] do
+                add(step, category)
+                step = safe(GetNextAchievement, step)
+            end
+        end
+    end
+
+    -- Nothing listed means the game is not ready yet: keep what was saved before.
+    if #list == 0 then return end
+    c.legacyChallenges = { capturedAt = time(), earned = earned, list = list }
+end
+
 local function scanQuests(c)
     local quests = {}
     local curHeader = ""
@@ -1193,6 +1267,7 @@ local SCANNERS = {
     rxp = scanRXP,
     collections = scanCollections,
     forever = scanForeverSpecifics,
+    challenges = scanLegacyChallenges,
 }
 
 local function flushDirty(forceAll)
@@ -1431,6 +1506,8 @@ local EVENTS = {
     "COMPANION_LEARNED",
     "UNIT_PET",
     "UPDATE_INSTANCE_INFO",
+    "ACHIEVEMENT_EARNED",
+    "CRITERIA_UPDATE",
     "UNIT_AURA",
     "PLAYER_LOGOUT",
 }
@@ -1505,6 +1582,11 @@ frame:SetScript("OnEvent", function(_, event, arg1)
         markDirty("collections")
     elseif event == "UPDATE_INSTANCE_INFO" then
         markDirty("forever")
+    elseif event == "ACHIEVEMENT_EARNED" then
+        markDirty("challenges", "forever")
+    elseif event == "CRITERIA_UPDATE" then
+        -- Fires on every kill: only note it, the ticker below reads the progress once a minute.
+        criteriaMoved = true
     elseif event == "UNIT_AURA" then
         if arg1 == "player" then
             markAuraDirty()
@@ -1518,9 +1600,15 @@ end)
 
 -- Walking fires no event. Keep position, XP and guide step at most 15 s old for the next save.
 if C_Timer and C_Timer.NewTicker then
+    local tick = 0
     C_Timer.NewTicker(15, function()
+        tick = tick + 1
         dirty.meta = true
         dirty.rxp = true
+        if criteriaMoved and tick % 4 == 0 then
+            criteriaMoved = false
+            dirty.challenges = true
+        end
         flushDirty(false)
     end)
 end
@@ -1615,7 +1703,8 @@ SlashCmdList["FOREVERSNAPSHOT"] = function(msg)
             profs = "skills",
             mounts = "collections",
             pets = "collections",
-            legacy = "forever",
+            legacy = "legacyChallenges",
+            challenges = "legacyChallenges",
             lockouts = "forever",
             guide = "rxp",
             restedxp = "rxp",

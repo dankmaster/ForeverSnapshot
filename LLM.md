@@ -21,6 +21,7 @@ A `/snap copy` paste contains a compact **core** JSON object (or a single sectio
 | `talents` | WoW: Forever uses modern **`traitNodes[]`** (`nodeId`, `spellId`, `name`, `rank`, `maxRank`) plus `activeGroup`/`numGroups` for Dual Spec. |
 | `currencies` | Map keyed by `currencyID` — notably **`3402` = Merchant's Favor** (used to buy BoP Forever recipes/enchants) and `1792` = Honor Points. |
 | `forever` | WoW: Forever-specific state: `dualSpecUnlocked`, `merchantsFavor`, `legacyPoints`, `legacyTalents.{reagentEconomy, permanence, gourmand}`, and `lockouts[]`. |
+| `legacyChallenges` | Every challenge that pays a Legacy point. `done` = finished on the account (the game does not say by which character), `criteria[]` = progress on unfinished ones. `earned` should equal `forever.legacyPoints`. `/snap copy legacy`. |
 | `rxp` | RestedXP: `guideName`, `currentStep`/`totalSteps`, `nextGuide`, `steps[]` (open earlier steps, the current step and the next 8, each with `actions[{ tag, text, questId, x, y, zone, done }]`) and remaining quest IDs. `/snap copy rxp`. |
 | *(On-demand sections)* | Only included if the user ran `/snap copy <section>` or `/snap copy all`: **`bags`** (incl. `keyring`), **`bank`**, **`quests`** (active Quest Log + objectives), **`reputations`**, **`mail`**, **`collections`** (mounts, companions, active combat pet). |
 
